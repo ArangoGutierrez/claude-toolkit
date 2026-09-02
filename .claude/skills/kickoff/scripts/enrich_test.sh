@@ -11,7 +11,7 @@
 set -uo pipefail
 ROOT="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
 ENRICH="$ROOT/enrich.sh"
-WORK="$(mktemp -d)"
+WORK="$(mktemp -d -p "${TMPDIR:-/tmp}")" || exit 1
 trap 'rm -rf "$WORK"' EXIT
 FAIL=0
 ok(){  echo "PASS: $1"; }

@@ -4,7 +4,7 @@ set -o pipefail
 
 SCRIPT_DIR="$(cd "$(dirname "$0")" && pwd)"
 HOOK="$SCRIPT_DIR/session-goal-init.sh"
-TMP="$(mktemp -d)"
+TMP="$(mktemp -d -p "${TMPDIR:-/tmp}")" || exit 1
 trap 'rm -rf "$TMP"' EXIT
 
 PASS=0

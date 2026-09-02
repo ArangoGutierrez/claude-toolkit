@@ -4,7 +4,7 @@ set -euo pipefail
 
 SCRIPT_DIR="$(cd "$(dirname "$0")" && pwd)"
 HOOK="$SCRIPT_DIR/bash-audit-log.sh"
-TMP_HOME=$(mktemp -d)
+TMP_HOME=$(mktemp -d -p "${TMPDIR:-/tmp}")
 trap 'rm -rf "$TMP_HOME"' EXIT
 
 # Test 1: URL-embedded credential

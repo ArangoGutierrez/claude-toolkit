@@ -5,7 +5,7 @@ set -o pipefail
 SCRIPT_DIR="$(cd "$(dirname "$0")" && pwd)"
 DONE_BIN="$(cd "$SCRIPT_DIR/.." && pwd)/done.sh"
 HOOK="$(cd "$SCRIPT_DIR/../../../hooks" && pwd)/done-hook.sh"
-TMP="$(mktemp -d)"
+TMP="$(mktemp -d -p "${TMPDIR:-/tmp}")" || exit 1
 trap 'rm -rf "$TMP"' EXIT
 
 PASS=0

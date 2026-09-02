@@ -4,7 +4,7 @@ set -uo pipefail
 
 SCRIPT_DIR="$(cd "$(dirname "$0")" && pwd)"
 HOOK="$SCRIPT_DIR/budget-governor.sh"
-TMP=$(mktemp -d)
+TMP=$(mktemp -d -p "${TMPDIR:-/tmp}") || exit 1
 trap 'rm -rf "$TMP"' EXIT
 UUID="test-session-0001"
 

@@ -2,7 +2,7 @@
 # probe_test.sh — probe.sh against the fake-claude double (activate/silent/error).
 set -euo pipefail
 here="$(cd "$(dirname "$0")" && pwd)"
-tmp=$(mktemp -d); trap 'rm -rf "$tmp"' EXIT
+tmp=$(mktemp -d -p "${TMPDIR:-/tmp}"); trap 'rm -rf "$tmp"' EXIT
 cat > "$tmp/evals.json" <<'JSON'
 { "skill":"kickoff","cases":[
   {"id":"a","prompt":"please ACT now","expect":"activate"},

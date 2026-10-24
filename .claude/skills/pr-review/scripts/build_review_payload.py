@@ -315,13 +315,31 @@ def group_by_root_cause(findings) -> list:
 
 def build_payload(commit_id, summary_lead, findings, anchorable,
                   thanks: str = "", force_comment: bool = False,
-                  request_changes: bool = False):
-    """Build the GitHub Reviews-API payload from findings + anchorable lines."""
+                  request_changes: bool = False, open_threads=None,
+                  ack_open_threads: bool = False):
+    """Build the GitHub Reviews-API payload from findings + anchorable lines.
+
+    `open_threads` is the reviewer's own unresolved review threads on this PR,
+    or None when the caller did not check. An approval over one of them
+    withdraws the reviewer's own unanswered objection, and the findings cannot
+    catch that: the fan-out re-finds the defect, the scorers discount it as a
+    repeat of the reviewer's comment, and nothing must-fix survives.
+    """
     for finding in findings:
         severity_of(finding)  # validate every finding, including folded ones
 
     event = event_for(findings, force_comment=force_comment,
                       request_changes=request_changes)
+    if event == "APPROVE" and open_threads and not ack_open_threads:
+        where = ", ".join(
+            "{0}:{1}".format(t.get("path"),
+                             "?" if t.get("line") is None else t.get("line"))
+            for t in open_threads)
+        raise ValueError(
+            "refusing to APPROVE: {0} unresolved review thread(s) you opened "
+            "are still open ({1}); resolve them, or build with "
+            "--request-changes, --force-comment or --ack-open-threads".format(
+                len(open_threads), where))
     if event == "REQUEST_CHANGES" and not findings:
         raise ValueError(
             "a changes request needs at least one finding; an author cannot "
@@ -450,6 +468,13 @@ def main(argv=None) -> int:
                              "are NOT part of the review payload")
     parser.add_argument("--pr-number", type=int,
                         help="PR number, used only to render write targets")
+    parser.add_argument("--open-threads",
+                        help="path to a JSON array of your own unresolved "
+                             "review threads on this PR; a non-empty array "
+                             "refuses an APPROVE")
+    parser.add_argument("--ack-open-threads", action="store_true",
+                        help="approve even though --open-threads lists "
+                             "threads you opened that are still unresolved")
     args = parser.parse_args(argv)
 
     # --render enumerates every threaded reply as a write the operator is being
@@ -489,6 +514,23 @@ def main(argv=None) -> int:
         except FileNotFoundError:
             pass
 
+    # Fail closed. A fetch that never ran, or a failed `gh api ... > file`
+    # that left an empty or unfiltered file, must not read as "no open
+    # threads": that is exactly the state in which the guard approves.
+    open_threads = None
+    if args.open_threads:
+        try:
+            with open(args.open_threads, encoding="utf-8") as handle:
+                open_threads = json.load(handle)
+        except (OSError, ValueError) as exc:
+            parser.error("--open-threads {0}: {1}; the open-thread check "
+                         "fails closed".format(args.open_threads, exc))
+        if not isinstance(open_threads, list) or not all(
+                isinstance(t, dict) for t in open_threads):
+            parser.error("--open-threads {0}: expected a JSON array of "
+                         "thread objects; the open-thread check fails "
+                         "closed".format(args.open_threads))
+
     with open(args.diff, encoding="utf-8") as handle:
         diff_text = handle.read()
     with open(args.findings, encoding="utf-8") as handle:
@@ -502,6 +544,8 @@ def main(argv=None) -> int:
         thanks=data.get("thanks", ""),
         force_comment=args.force_comment,
         request_changes=args.request_changes,
+        open_threads=open_threads,
+        ack_open_threads=args.ack_open_threads,
     )
     replies = build_replies(data.get("replies", []))
     if args.replies_out:

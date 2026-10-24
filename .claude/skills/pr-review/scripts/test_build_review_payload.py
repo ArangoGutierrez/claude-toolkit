@@ -1023,5 +1023,168 @@ class CliRepliesTests(unittest.TestCase):
         self.assertIn("em dash", proc.stderr)
         self.assertFalse(os.path.exists(out))
 
+
+class OpenThreadsGuardTests(unittest.TestCase):
+    """An approval must not land over a thread the reviewer opened and nobody
+    answered.
+
+    The fan-out re-finds an unanswered blocker, then every scorer discounts it
+    as a repeat of the reviewer's own comment, so nothing survives and the
+    event derives APPROVE: the reviewer's block is silently withdrawn by their
+    own approval. The guard keys on the thread state, not on the findings.
+    """
+
+    ONE = [{"path": "a.yaml", "line": 33, "url": "u"}]
+
+    def test_an_open_thread_refuses_the_approval_with_the_exact_message(self):
+        with self.assertRaises(ValueError) as ctx:
+            build_payload("abc123", "", [], ANCHORABLE, thanks=THANKS,
+                          open_threads=self.ONE)
+        self.assertEqual(
+            str(ctx.exception),
+            "refusing to APPROVE: 1 unresolved review thread(s) you opened "
+            "are still open (a.yaml:33); resolve them, or build with "
+            "--request-changes, --force-comment or --ack-open-threads")
+
+    def test_every_thread_is_listed_and_a_null_line_prints_as_a_question_mark(self):
+        threads = [{"path": "a.yaml", "line": 33, "url": "u1"},
+                   {"path": "b.yaml", "line": 34, "url": "u2"},
+                   {"path": "c.go", "line": None, "url": "u3"}]
+        with self.assertRaises(ValueError) as ctx:
+            build_payload("abc123", "", [], ANCHORABLE, thanks=THANKS,
+                          open_threads=threads)
+        self.assertEqual(
+            str(ctx.exception),
+            "refusing to APPROVE: 3 unresolved review thread(s) you opened "
+            "are still open (a.yaml:33, b.yaml:34, c.go:?); resolve them, or "
+            "build with --request-changes, --force-comment or "
+            "--ack-open-threads")
+
+    def test_the_acknowledgement_lets_the_approval_through(self):
+        payload = build_payload("abc123", "", [], ANCHORABLE, thanks=THANKS,
+                                open_threads=self.ONE, ack_open_threads=True)
+        self.assertEqual(payload["event"], "APPROVE")
+
+    def test_no_open_threads_approves(self):
+        payload = build_payload("abc123", "", [], ANCHORABLE, thanks=THANKS,
+                                open_threads=[])
+        self.assertEqual(payload["event"], "APPROVE")
+
+    def test_request_changes_over_an_open_thread_does_not_raise(self):
+        findings = [{"path": "foo.py", "line": 11, "body": "guard the index",
+                     "severity": "must-fix"}]
+        payload = build_payload("abc123", "One thing to fix.", findings,
+                                ANCHORABLE, request_changes=True,
+                                open_threads=self.ONE)
+        self.assertEqual(payload["event"], "REQUEST_CHANGES")
+
+    def test_a_derived_comment_over_an_open_thread_does_not_raise(self):
+        # The guard is about withdrawing a block by approving. A COMMENT
+        # withdraws nothing, so a must-fix review must still build.
+        findings = [{"path": "foo.py", "line": 11, "body": "guard the index",
+                     "severity": "must-fix"}]
+        payload = build_payload("abc123", "One thing to fix.", findings,
+                                ANCHORABLE, open_threads=self.ONE)
+        self.assertEqual(payload["event"], "COMMENT")
+
+
+class OpenThreadsCliTests(unittest.TestCase):
+    """The flag wiring. A guard that build_payload enforces but main never
+    feeds is a guard the pipeline does not have."""
+
+    FAIL_CLOSED = "the open-thread check fails closed"
+
+    def setUp(self):
+        self.script = os.path.join(os.path.dirname(os.path.abspath(__file__)),
+                                   "build_review_payload.py")
+        holder = tempfile.TemporaryDirectory()
+        self.addCleanup(holder.cleanup)
+        self.tmp = holder.name
+        self.diff = os.path.join(self.tmp, "d.diff")
+        with open(self.diff, "w", encoding="utf-8") as handle:
+            handle.write(SAMPLE_DIFF)
+
+    def _findings(self, data):
+        path = os.path.join(self.tmp, "f.json")
+        with open(path, "w", encoding="utf-8") as handle:
+            json.dump(data, handle)
+        return path
+
+    def _threads(self, text):
+        path = os.path.join(self.tmp, "open-threads.json")
+        with open(path, "w", encoding="utf-8") as handle:
+            handle.write(text)
+        return path
+
+    def _run(self, data, *extra):
+        return subprocess.run(
+            [sys.executable, self.script, "--diff", self.diff,
+             "--findings", self._findings(data), "--commit", "abc123"]
+            + list(extra),
+            stdout=subprocess.PIPE, stderr=subprocess.PIPE, text=True)
+
+    def _clean(self):
+        return {"thanks": THANKS, "summary_lead": "", "findings": []}
+
+    def test_cli_refuses_the_approval_and_prints_nothing(self):
+        threads = self._threads(json.dumps(
+            [{"path": "a.yaml", "line": 33, "url": "u"}]))
+        proc = self._run(self._clean(), "--open-threads", threads)
+        self.assertEqual(proc.returncode, 1)
+        self.assertIn(
+            "refusing to APPROVE: 1 unresolved review thread(s) you opened "
+            "are still open (a.yaml:33)", proc.stderr)
+        self.assertEqual(proc.stdout, "")
+
+    def test_cli_ack_flag_lets_the_approval_through(self):
+        threads = self._threads(json.dumps(
+            [{"path": "a.yaml", "line": 33, "url": "u"}]))
+        proc = self._run(self._clean(), "--open-threads", threads,
+                         "--ack-open-threads")
+        self.assertEqual(proc.returncode, 0, proc.stderr)
+        self.assertEqual(json.loads(proc.stdout)["event"], "APPROVE")
+
+    def test_cli_empty_thread_list_approves(self):
+        proc = self._run(self._clean(), "--open-threads", self._threads("[]"))
+        self.assertEqual(proc.returncode, 0, proc.stderr)
+        self.assertEqual(json.loads(proc.stdout)["event"], "APPROVE")
+
+    def test_cli_request_changes_over_an_open_thread_builds(self):
+        threads = self._threads(json.dumps(
+            [{"path": "a.yaml", "line": 33, "url": "u"}]))
+        proc = self._run({"summary_lead": "One thing to fix.",
+                          "findings": [{"path": "foo.py", "line": 11,
+                                        "severity": "must-fix",
+                                        "body": "nil deref"}]},
+                         "--open-threads", threads, "--request-changes")
+        self.assertEqual(proc.returncode, 0, proc.stderr)
+        self.assertEqual(json.loads(proc.stdout)["event"], "REQUEST_CHANGES")
+
+    def test_cli_missing_thread_file_fails_closed(self):
+        # A fetch that never ran must not read as "no open threads".
+        missing = os.path.join(self.tmp, "never-written.json")
+        proc = self._run(self._clean(), "--open-threads", missing)
+        self.assertEqual(proc.returncode, 2)
+        self.assertIn(self.FAIL_CLOSED, proc.stderr)
+        self.assertIn(missing, proc.stderr)
+        self.assertEqual(proc.stdout, "")
+
+    def test_cli_unparseable_thread_file_fails_closed(self):
+        # What a failed `gh api ... > file` leaves behind: an empty file.
+        proc = self._run(self._clean(), "--open-threads", self._threads(""))
+        self.assertEqual(proc.returncode, 2)
+        self.assertIn(self.FAIL_CLOSED, proc.stderr)
+        self.assertEqual(proc.stdout, "")
+
+    def test_cli_thread_file_that_is_not_an_array_fails_closed(self):
+        # The raw GraphQL response is an object. Passing it unfiltered must
+        # not read as an empty list.
+        proc = self._run(self._clean(), "--open-threads",
+                         self._threads('{"data": {}}'))
+        self.assertEqual(proc.returncode, 2)
+        self.assertIn(self.FAIL_CLOSED, proc.stderr)
+        self.assertEqual(proc.stdout, "")
+
+
 if __name__ == "__main__":
     unittest.main()

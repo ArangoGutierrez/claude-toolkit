@@ -772,5 +772,68 @@ expect "fanout-merge-cluster: clustering drops nothing from the posted list" \
 expect "fanout-merge-cluster: the fold count reaches the log" \
   '.logs | index("pr-review-fanout: merge folded 1 duplicate finding(s) into siblings") != null' fanout-merge-cluster
 
+# ---------------------------------------------------------------------------
+# Case: the 50-79 band comes back as subThreshold instead of being discarded.
+# Across 8 real reviews only one finding cleared 80, and the substance of 7 of
+# the posted reviews came from findings the operator dug out of the journal at
+# 50-79, including an unanswered RBAC escalation every scorer had discounted.
+# The workflow still posts only >= 80; the band is returned for the operator to
+# verify, never posted by the workflow itself.
+# ---------------------------------------------------------------------------
+cat > "$TMP/fanout-subthreshold.json" <<EOF
+{"args": $FARGS,
+ "agent": {"default": null,
+   "byLabel": {
+     "review:bug-scan": {"findings": [
+       {"file":"deploy/rbac.yaml","line":33,"description":"role grants escalate","category":"security","severity":"must-fix","reason":"verb escalate on roles"},
+       {"file":"src/high.js","line":7,"description":"nil deref","category":"bug","severity":"must-fix","reason":"cfg may be empty"}],
+      "degraded": false},
+     "summarize:body": {"thanks": "Thanks for this.", "summary_lead": ""}},
+   "byLabelPrefix": {
+     "score:": {"scores": [{"id":0,"score":60,"rationale":"repeat"},{"id":1,"score":85,"rationale":"real"}]},
+     "verify:": {"refuted": false, "reason": "the path reaches it"}}}}
+EOF
+run fanout-subthreshold "$FANOUT"
+expect "fanout-subthreshold: exactly one finding in the 50-79 band" \
+  '(.return.subThreshold | type) == "array" and (.return.subThreshold | length == 1)' fanout-subthreshold
+expect "fanout-subthreshold: the band entry is the 60, not the 85" \
+  '.return.subThreshold[0].score == 60' fanout-subthreshold
+expect "fanout-subthreshold: the band entry carries exactly the fields the operator verifies from" \
+  '.return.subThreshold[0] == {"file":"deploy/rbac.yaml","line":33,"description":"role grants escalate","severity":"must-fix","score":60,"reviewer":"bug-scan","reason":"verb escalate on roles"}' fanout-subthreshold
+expect "fanout-subthreshold: the 85 still posts and the 60 does not" \
+  '(.return.findings | length == 1) and .return.findings[0].file == "src/high.js"' fanout-subthreshold
+
+# ---------------------------------------------------------------------------
+# Case: band edges and order. 50 is in, 80 is out (it posts), 49 is out, and the
+# band is sorted by score descending so the operator reads the likeliest first.
+# Input order is deliberately not score order.
+# ---------------------------------------------------------------------------
+cat > "$TMP/fanout-subthreshold-edges.json" <<EOF
+{"args": $FARGS,
+ "agent": {"default": null,
+   "byLabel": {
+     "review:bug-scan": {"findings": [
+       {"file":"src/s49.js","line":1,"description":"d49","category":"bug","severity":"consider","reason":"r49"},
+       {"file":"src/s50.js","line":2,"description":"d50","category":"bug","severity":"consider","reason":"r50"},
+       {"file":"src/s70.js","line":3,"description":"d70","category":"bug","severity":"should-fix","reason":"r70"},
+       {"file":"src/s80.js","line":4,"description":"d80","category":"bug","severity":"consider","reason":"r80"},
+       {"file":"src/s79.js","line":5,"description":"d79","category":"bug","severity":"consider","reason":"r79"}],
+      "degraded": false},
+     "summarize:body": {"thanks": "Thanks for this.", "summary_lead": ""}},
+   "byLabelPrefix": {
+     "score:": {"scores": [{"id":0,"score":49},{"id":1,"score":50},{"id":2,"score":70},{"id":3,"score":80},{"id":4,"score":79}]},
+     "verify:": {"refuted": false, "reason": "the path reaches it"}}}}
+EOF
+run fanout-subthreshold-edges "$FANOUT"
+expect "fanout-subthreshold-edges: 79, 70 and 50 are in the band, in that order" \
+  '[.return.subThreshold[].score] == [79, 70, 50]' fanout-subthreshold-edges
+expect "fanout-subthreshold-edges: the band is keyed to the right findings" \
+  '[.return.subThreshold[].file] == ["src/s79.js", "src/s70.js", "src/s50.js"]' fanout-subthreshold-edges
+
+# The abort path returns the same field, so a caller reading subThreshold never
+# has to branch on whether the review ran.
+expect "fanout-all-dead: return carries subThreshold as an empty array" \
+  '(.return.subThreshold | type) == "array" and (.return.subThreshold | length == 0)' fanout-all-dead
+
 echo "---"; echo "pass=$pass fail=$fail"
 [ "$fail" -eq 0 ]

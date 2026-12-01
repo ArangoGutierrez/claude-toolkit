@@ -12,7 +12,9 @@ DIR="${1:-$HOME/.claude}"
 # fail closed: a non-existent target scanned nothing -- never report "clean".
 [ -d "$DIR" ] || { echo "scan-config: no such dir: $DIR (nothing scanned)" >&2; exit 3; }
 
-FINDINGS="$(mktemp)"
+# A template under $TMPDIR: a bare macOS mktemp ignores TMPDIR and writes under
+# /var/folders, which the Claude Code sandbox denies.
+FINDINGS="$(mktemp "${TMPDIR:-/tmp}/scan-config.XXXXXX")"
 mk_rc=$?
 if [ "$mk_rc" -ne 0 ] || [ -z "$FINDINGS" ] || [ ! -f "$FINDINGS" ]; then
   echo "scan-config: mktemp failed (rc=$mk_rc); cannot create findings buffer, failing closed" >&2

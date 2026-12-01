@@ -8,6 +8,7 @@ tools:
   - Glob
   - Bash
   - Edit
+disable-model-invocation: true
 ---
 
 # Config Audit — Self-Audit of the Agent Surface

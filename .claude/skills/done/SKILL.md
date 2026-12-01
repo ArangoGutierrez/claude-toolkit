@@ -1,6 +1,6 @@
 ---
 name: done
-description: Confirm or abandon the session goal with NAT-backed evidence evaluation. Triggered by /done, /done confirm, /done abandon <reason>, /done amend <text>, /done override [reason].
+description: Confirm, amend or abandon the session goal against its evidence. Run when the Stop hook asks for /done.
 user-invocable: true
 tools:
   - Bash

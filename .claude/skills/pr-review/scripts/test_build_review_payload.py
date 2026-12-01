@@ -80,7 +80,7 @@ class WidenedToneGateTests(unittest.TestCase):
     """The gate listed four literal tokens, so it caught one robot emoji and
     two hands and missed every other emoji, every filler word, and the em dash.
 
-    ~/.claude/rules/anti-ai-tells.md already names the ranges and the word
+    ~/.claude/hooks/ai-tell-guard.py already names the ranges and the word
     list; enforcing only four of them meant the rule was documented and not
     applied to the one text that leaves the machine under a human's name.
     """

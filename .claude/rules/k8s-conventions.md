@@ -1,3 +1,14 @@
+---
+paths:
+  - "**/api/**/*.go"
+  - "**/*_types.go"
+  - "**/controllers/**"
+  - "**/internal/controller/**"
+  - "**/config/**/*.yaml"
+  - "**/charts/**"
+  - "**/deployments/**"
+  - "**/manifests/**"
+---
 # Kubernetes Conventions
 
 ## CRDs

@@ -16,7 +16,7 @@ import sys
 # and trips the repo-wide guard on this file. Python joins them at parse time.
 BANNED_TOKENS = ("Generated with " "Claude Code", "CLAUDE.md")
 
-# rules/anti-ai-tells.md names these ranges. Listing three individual emoji
+# hooks/ai-tell-guard.py names these ranges. Listing three individual emoji
 # (a robot and two hands) left every other one free to ship. Written as
 # escapes so this source stays free of the characters it rejects.
 _EMOJI_RE = re.compile(

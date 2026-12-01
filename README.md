@@ -92,11 +92,11 @@ steps, and a first-session walkthrough.
 
 | Component | Count | Purpose |
 |-----------|-------|---------|
-| **CLAUDE.md** | 1 | Engineering standards (TDD, worktrees, iteration budgets) |
+| **CLAUDE.md** | 1 | Short always-on standards: approval before posting, signed commits, verify before claiming, design forks |
 | **settings.json** | 1 | Permissions, hook wiring, plugin config, environment |
 | **Hooks** | 20 | inject-date, sign-commits, prevent-push-workbench, enforce-worktree, validate-year, tdd-guard, auto-format, bash-audit-log, budget-governor, build-helpers, context-watch, mutation-gate, permission-denied, pre-compact-context, reflection-staleness, session-goal-init, test-dep-map, test-quality-lint, graphify-graph-hint, verify-gate |
 | **Skills** | 16 | config-audit, eureka, go-review, goal, handoff, k8s-debug, kickoff, pr-review, pr-review-ingest, reflection, skill-eval, tdd-protocol, team-{plan,execute,shutdown}, worktree-guide — each ships a human-facing README; see the [Skills & Commands reference](docs/skills-and-commands.md) |
-| **Rules** | 9 | constitution, go/k8s/container conventions, git-workflow, security, graphify, shell-conventions, learned-anti-patterns |
+| **Rules** | 7 | go/k8s/container conventions, security, shell-conventions, testing (path-scoped: each loads only when a matching file is read), graphify |
 | **Evals** | 1 | Failure→Eval framework (`.claude/evals/`) with a template and the `scripts/run-evals.sh` runner |
 | **Agents** | 4 | doc-writer, explorer, principal-engineer, qa-engineer |
 | **Commands** | 3 | team-plan, team-execute, team-shutdown (multi-agent coordination) |

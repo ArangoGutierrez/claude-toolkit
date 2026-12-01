@@ -77,7 +77,7 @@ jq --version
 
 ### GPG with a signing key
 
-Commits made during Claude Code sessions are enforced to be signed. You need GPG installed and a signing key configured.
+Commits are signed through your git config (`commit.gpgsign true` below), not through a hook. You need GPG installed and a signing key configured.
 
 ```bash
 # macOS
@@ -173,20 +173,9 @@ If any file is missing the executable bit:
 chmod +x ~/.claude/hooks/*.sh
 ```
 
-### Signed commit enforcement
+### Publish commands ask first
 
-Open a Claude Code session inside any Git repository and ask it to commit something without the `-s -S` flags. The `sign-commits.sh` hook should block the commit and ask you to use `git commit -s -S -m "..."` instead.
-
-### TDD guard
-
-In a Claude Code session, ask it to write an implementation file (for example, a new `.go` or `.py` file) without first creating a corresponding test file. The `tdd-guard.sh` hook should block the write and prompt you to write the test first.
-
-To bypass for a one-off case (for example, when adding a config file that genuinely has no test), export the variable before the file write/edit operation that triggers the hook:
-
-```bash
-export SKIP_TDD_GUARD=1
-# then perform the write/edit operation that triggers tdd-guard.sh
-```
+Open a Claude Code session inside any Git repository and ask it to run `git push` or `gh pr create`. Both match `permissions.ask` rules in `settings.json`, so Claude Code should prompt you before running them. Pushing the `agents-workbench` branch by name is denied outright.
 
 ### Claude Code plugins loaded
 
@@ -216,7 +205,7 @@ From inside the project you want to work in, run the shipped setup script:
 ~/.claude/scripts/setup-workbench.sh
 ```
 
-This creates the local-only coordination branch and seeds an `AGENTS.md`. The branch is where you plan work, write `AGENTS.md`, and keep `.agents/plans/` documents; the `prevent-push-workbench.sh` hook keeps it from ever being pushed, and `enforce-worktree.sh` keeps source code read-only on it. See [Architecture](architecture.md) for the exact branch name and the enforcement details.
+This creates the local-only coordination branch and seeds an `AGENTS.md`. The branch is where you plan work, write `AGENTS.md`, and keep `.agents/plans/` documents; the `Bash(git push * agents-workbench*)` deny rule keeps it from being pushed, and by convention source code is only edited in worktrees, never on it. See [Architecture](architecture.md) for the exact branch name and the enforcement details.
 
 ### Step 2: Create a worktree for your feature
 
@@ -231,7 +220,7 @@ cd .worktrees/my-feature
 
 ### Step 3: Write a failing test first
 
-The TDD guard requires a test file to exist before you can write implementation. Create your test:
+Test first: `rules/testing.md` and the TDD skills require a failing test before implementation. Create your test:
 
 ```bash
 # Example for a Go project
@@ -242,11 +231,11 @@ go test ./pkg/myfeature/...
 
 ### Step 4: Write the implementation
 
-Now that a test file exists, the TDD guard will allow implementation files. Write the minimum code to make the test pass.
+Write the minimum code to make the test pass.
 
 ### Step 5: Commit with signing flags
 
-The `sign-commits.sh` hook enforces both a DCO sign-off (`-s`) and a GPG signature (`-S`):
+The commit convention is a DCO sign-off (`-s`) and a GPG signature (`-S`); with `commit.gpgsign true` set, git signs every commit:
 
 ```bash
 git add .
@@ -254,6 +243,8 @@ git commit -s -S -m "feat: add myfeature"
 ```
 
 ### Step 6: Push and open a PR
+
+Both commands match `permissions.ask` rules, so Claude Code asks before running them.
 
 ```bash
 git push -u origin feat/my-feature
@@ -336,17 +327,6 @@ git worktree list
 git worktree prune
 ```
 
-### TDD guard blocking unexpectedly
-
-The guard checks for the presence of a test file before allowing implementation writes. If it is blocking something that genuinely does not need a test (configuration files, generated files, documentation):
-
-```bash
-export SKIP_TDD_GUARD=1
-# then perform the write/edit operation that triggers tdd-guard.sh
-```
-
-Use this sparingly. The guard exists to enforce TDD discipline. Note that `SKIP_TDD_GUARD` is checked by the Write/Edit hook, not by `git commit`, so it must be set in the environment before the file operation.
-
 ### Deploy overwrote my local changes
 
 Check the automatic backups created before each deploy:
@@ -410,21 +390,25 @@ call, no judgment — the same input always produces the same decision.
 
 That determinism is the whole point. A hook cannot be talked out of its rule,
 cannot forget under deadline, and applies identically to a human and to an
-agent that has no idea your team even has the convention. The shipped
-enforcement hooks each close one recurring gap:
+agent that has no idea your team even has the convention.
 
-| Hook | Fires on | Closes the gap |
-|------|----------|----------------|
-| `sign-commits.sh` | every `git commit` | commits missing `-s` (DCO) or `-S` (GPG) |
-| `tdd-guard.sh` | Write/Edit of an implementation file | implementation written before any test exists |
-| `enforce-worktree.sh` | Write/Edit on the coordination branch | source edited on the wrong branch |
-| `prevent-push-workbench.sh` | every `git push` | the local-only coordination branch leaking to a remote |
-| `validate-year.sh` | new-file creation | a stale training-data year in a copyright header |
+The cheapest deterministic gate is one Claude Code already has: a permission
+rule. The toolkit reaches for a native mechanism first and writes a hook only
+for what no setting can express:
 
-The lesson generalizes past this list: when a rule is worth having, express it
-as a hook that blocks the violation with an actionable message, not as a bullet
-in a style guide. The full hook reference — every event, matcher, and error
-message — lives in [Claude Code Configuration](claude-code.md#hooks), and the
+| Gap | Closed by |
+|-----|-----------|
+| the local-only coordination branch leaking to a remote | the `Bash(git push * agents-workbench*)` deny rule |
+| publishing (push, PR/issue/release writes, write API calls) without approval | `permissions.ask` rules plus `autoMode.soft_deny` |
+| unsigned commits | `commit.gpgsign` in git config, plus the `-s -S` commit convention |
+| a stale training-data date | Claude Code's own system context, which carries the current date |
+| implementation before a test, source edited outside a worktree | `rules/testing.md`, `CLAUDE.md`, and the TDD and worktree skills |
+| theater tests written to disk | `test-quality-lint.sh` (`PostToolUse` on Write/Edit) |
+
+The lesson generalizes past this list: when a rule is worth having, make it a
+setting or a hook that blocks the violation with an actionable message, not a
+bullet in a style guide. Which hooks are wired, and where each replaced hook's
+job went, is in [Claude Code Configuration](claude-code.md#hooks), and the
 scripts themselves are in [`.claude/hooks/`](https://github.com/ArangoGutierrez/claude-toolkit/tree/main/.claude/hooks/).
 
 ---
@@ -436,12 +420,10 @@ claim and the evidence for it are different things, and only one of them
 survives review. The toolkit ships two hooks that make evidence structural
 rather than optional.
 
-**`verify-gate.sh`** is a `Stop` hook. It scans the session transcript: if
-source files changed this session but no test, build, or lint command ran, it
-blocks the stop once with a nudge to actually verify. It does not judge
-pass or fail — the bar is simply "a verification command ran." It fails open on
-any error and honors `export VERIFY_GATE=off` as an escape hatch. The full
-contract is in [`verify-gate.README.md`](https://github.com/ArangoGutierrez/claude-toolkit/blob/main/.claude/hooks/verify-gate.README.md).
+**`done-hook.sh`** is an opt-in `Stop` hook. It reads the acceptance bullets in
+the session goal file (written by `/goal`) and matches each one against the Bash
+audit log, so the evidence for every bullet, or its absence, is surfaced before
+the session ends. It always exits 0.
 
 **`bash-audit-log.sh`** is a `PostToolUse` hook. It appends one line per Bash
 command the agent runs to a dated log under `~/.claude/audit/`, folding
@@ -451,7 +433,8 @@ marker, and redacting URL-embedded credentials and `--token` / `--password` /
 an audit log must never block the work it records.
 
 Together they encode a single habit: **produce the evidence as you go, and keep
-a record of what was actually run.** Registration snippets for both hooks are in
+a record of what was actually run.** `bash-audit-log.sh` is wired in the
+shipped `settings.json`; registration snippets are in
 [`.claude/hooks/README.md`](https://github.com/ArangoGutierrez/claude-toolkit/blob/main/.claude/hooks/README.md).
 
 ---
@@ -624,7 +607,7 @@ This configuration solves these problems with a three-layer architecture:
 
 1. **Isolation via worktrees.** Every feature is developed in its own Git worktree — a separate directory that shares the same `.git` database but has an independent working tree. Agents are confined to their worktree. Concurrent work is physically separated.
 
-2. **Discipline via hooks.** A suite of Claude Code and Cursor hooks fire automatically on every relevant action. The core enforcement hooks covered in this document handle signed commits, TDD discipline, branch isolation, year correctness, and protection against dangerous commands; the toolkit ships more hooks for verification, audit logging, and budget governance (see [Engineering Discipline](engineering-discipline.md)). Hooks are not suggestions — they mechanically block non-compliant actions.
+2. **Discipline via permissions and hooks.** In Claude Code, native permission rules come first: a deny rule keeps the workbench branch local, and `ask` rules gate every publishing command. A small set of hooks covers what permissions cannot express (test-quality linting, a Bash audit log); signed commits come from git config, and TDD and worktree discipline from rules and skills. Cursor keeps its own hooks for signed commits, formatting and dangerous commands (see [Engineering Discipline](engineering-discipline.md)).
 
 3. **Coordination via a read-only workbench branch.** A local-only branch called `agents-workbench` serves as the planning and coordination hub. Source code is read-only on this branch. Agents plan here and implement in worktrees. The workbench is never pushed to any remote.
 
@@ -638,9 +621,9 @@ The rest of this document explains each layer in detail.
 
 The `agents-workbench` branch is a local Git branch that serves as the control tower for all development activity. It has three defining properties:
 
-**It is local-only.** The `prevent-push-workbench.sh` hook mechanically blocks any attempt to push this branch to any remote. It will never appear in your GitHub/GitLab repository. This is intentional: the workbench is ephemeral planning state, not permanent project history. Feature branches are the only thing that gets pushed.
+**It is local-only.** The `Bash(git push * agents-workbench*)` deny rule in `settings.json` blocks any `git push` that names this branch. It will never appear in your GitHub/GitLab repository. This is intentional: the workbench is ephemeral planning state, not permanent project history. Feature branches are the only thing that gets pushed.
 
-**Source code is read-only.** The `enforce-worktree.sh` hook fires on every Write and Edit operation while on the `agents-workbench` branch. If an agent or developer attempts to edit any source file — anything that is not a coordination file — the hook blocks the operation and explains how to create a worktree instead.
+**Source code is read-only.** This is a working rule, carried by `CLAUDE.md` and the worktree skills rather than a hook: on the `agents-workbench` branch only coordination files are edited, and source changes go to a worktree.
 
 The following files and directories are the only ones writable on the workbench:
 
@@ -677,13 +660,13 @@ Key properties of this layout:
 
 ### Hook Enforcement
 
-The architecture is not just convention — it is mechanically enforced by shell scripts that run as hooks in Claude Code and Cursor. You cannot violate the architecture without explicitly disabling hooks. This matters because:
+The parts of the architecture that can be checked mechanically are: by permission rules and hooks in Claude Code, and by hooks in Cursor. This matters because:
 
 - Conventions are forgotten under deadline pressure. "Just this once" becomes the norm.
 - AI agents do not know what they do not know. They cannot self-enforce discipline they were not trained to apply.
-- Hooks fire automatically, every time, without requiring anyone to remember.
+- Permission rules and hooks apply automatically, every time, without requiring anyone to remember.
 
-Claude Code hooks fire via the `hooks` section of `.claude/settings.json`. Cursor hooks are configured via `.cursor/hooks.json` and `.cursor/hooks/*` and wired into the Cursor hook system. Both sets of hooks are deployed to the appropriate config locations by `scripts/deploy.sh`.
+Claude Code permission rules and hooks live in the `permissions` and `hooks` sections of `.claude/settings.json`. Cursor hooks are configured via `.cursor/hooks.json` and `.cursor/hooks/*` and wired into the Cursor hook system. Both sets of hooks are deployed to the appropriate config locations by `scripts/deploy.sh`.
 
 ---
 
@@ -747,7 +730,7 @@ On this branch, you (or an AI agent) will:
 3. Choose an approach and document the rationale
 4. Break the feature into tasks in `AGENTS.md`
 
-The `enforce-worktree.sh` hook ensures that no source code can be written here. If an agent tries to write a `.go`, `.py`, `.ts`, or any other source file, the hook blocks the operation and prints instructions for creating a worktree. This forces the plan-first discipline.
+No source code is written here; source changes wait for a worktree. This keeps the plan-first discipline.
 
 Example design doc location: `docs/plans/2026-02-20-auth-refresh-design.md`
 
@@ -782,7 +765,7 @@ The detection logic handles both fork setups (where `upstream` is the authoritat
 
 ### Phase 3: TDD Cycle (in Worktree)
 
-All implementation happens inside the worktree. The TDD cycle is enforced mechanically by `tdd-guard.sh`.
+All implementation happens inside the worktree. The TDD cycle is carried by `rules/testing.md` and the TDD skills; `test-quality-lint.sh` checks the tests that get written.
 
 **[RED] — Write a Failing Test First**
 
@@ -792,19 +775,6 @@ Before writing any implementation code, write a test that describes the desired 
 # In .worktrees/auth-refresh/
 # Write the test first
 $EDITOR pkg/auth/refresh_test.go
-```
-
-The `tdd-guard.sh` hook watches for writes to implementation files. If you attempt to write `pkg/auth/refresh.go` before any test file has been modified in the current Git session, the hook blocks the write:
-
-```
-TDD GUARD: No test file found for implementation file.
-File: pkg/auth/refresh.go
-
-Write the failing test FIRST (Red phase), then implement.
-Expected test file locations:
-  pkg/auth/refresh_test.go
-  pkg/auth/refresh.test.go
-  pkg/auth/tests/refresh_test.go
 ```
 
 Run the test to confirm it fails. This is the Red phase. A test that has never failed is a test that has never proven it can catch the bug it is supposed to catch.
@@ -817,7 +787,7 @@ Write the minimum implementation to make the failing test pass. Do not over-engi
 $EDITOR pkg/auth/refresh.go
 ```
 
-Run the tests again. All tests should now pass. The `tdd-guard.sh` hook allows the implementation write because a test file has been modified in the current session.
+Run the tests again. All tests should now pass.
 
 **Critical rule: never modify tests and implementation in the same turn.** If your implementation requires changing the test, that means the test was wrong. Stop, reconsider the design, and fix the test in a separate step before continuing with implementation.
 
@@ -831,21 +801,21 @@ If the refactor touches more than three files or more than fifty lines of code, 
 
 ### Phase 4: Commit and Push
 
-All commits must be signed. The `sign-commits.sh` hook (for both Claude Code and Cursor) blocks any `git commit` command that does not include both `-s` (DCO signoff) and `-S` (GPG signature):
+All commits must be signed: `-s` (DCO signoff) and `-S` (GPG signature). In Claude Code, `commit.gpgsign` in your git config signs every commit and the commit convention adds `-s`; in Cursor, the `sign-commits.sh` hook blocks a `git commit` missing either flag:
 
 ```bash
 git add pkg/auth/refresh.go pkg/auth/refresh_test.go
 git commit -s -S -m "feat(auth): implement token refresh with retry logic"
 ```
 
-If you attempt `git commit` without those flags, the hook blocks and explains:
+If you attempt `git commit` without those flags in Cursor, the hook blocks and explains:
 
 ```
 Blocked: All commits must be signed. Add -s (signoff) and -S (GPG signature) flags.
 Use: git commit -s -S -m "message"
 ```
 
-Once commits are in place, push the feature branch and open a pull request:
+Once commits are in place, push the feature branch and open a pull request. Both commands match `permissions.ask` rules, so Claude Code asks before running them:
 
 ```bash
 git push -u origin feat/auth-refresh
@@ -885,18 +855,16 @@ The `.worktrees/` directory is gitignored, so there is nothing to clean up in ve
 
 ## 5. Hook Enforcement Matrix
 
-This table covers the core enforcement hooks — the ones that implement the coordination-branch and TDD model described above (six Claude Code hooks and five Cursor hooks). The toolkit ships additional Claude Code hooks for verification, audit logging, and budget governance; see [Engineering Discipline](engineering-discipline.md) and [Claude Code Configuration](claude-code.md#hooks) for the complete catalog.
+On the Claude Code side, the coordination-branch and publish guardrails are permission rules, not hooks: `Bash(git push * agents-workbench*)` is denied, and `git push` plus `gh`/`glab` write commands are `ask` rules. Commit signing comes from `commit.gpgsign`, and TDD and worktree discipline from rules and skills. The table lists the Claude Code hooks wired in `settings.json` and the five Cursor hooks; see [Claude Code Configuration](claude-code.md#hooks) for the opt-in Claude Code hooks.
 
 | Hook | Tool | Trigger | What It Enforces | What It Blocks |
 |------|------|---------|-----------------|----------------|
-| `inject-date.sh` | Claude Code | `SessionStart` | Injects current date/year into context at session start | N/A (informational — provides correct year to prevent stale training-data dates) |
-| `sign-commits.sh` | Claude Code | `PreToolUse` (Bash) | Requires `-s` (DCO signoff) and `-S` (GPG signature) on all commits | Any `git commit` command missing either flag |
-| `prevent-push-workbench.sh` | Claude Code | `PreToolUse` (Bash) | `agents-workbench` branch stays local-only | Pushing `agents-workbench` to any remote, by name or implicitly from that branch |
-| `enforce-worktree.sh` | Claude Code | `PreToolUse` (Write, Edit) | Source code is read-only on `agents-workbench` branch | Writing or editing any non-coordination file while on `agents-workbench` |
-| `tdd-guard.sh` | Claude Code | `PreToolUse` (Write, Edit) | Test-first discipline: implementation requires a corresponding test | Writing implementation files when no test file has been modified in the current session |
-| `validate-year.sh` | Claude Code | `PreToolUse` (Write) | New files must use the current calendar year in copyright/license headers | Creating new files with copyright headers that contain outdated years |
+| `session-goal-init.sh` | Claude Code | `SessionStart` | A session goal exists | N/A (nudges to capture one with `/goal`) |
+| `graphify-graph-hint.sh` | Claude Code | `SessionStart` | Graph-first navigation when a Graphify graph exists | N/A (informational) |
+| `test-quality-lint.sh` | Claude Code | `PostToolUse` (Write, Edit) | Tests that can fail | Tautological assertions and zero-assertion test functions |
+| `bash-audit-log.sh` | Claude Code | `PostToolUse` (Bash) | A record of every command run | N/A (always exits 0) |
 | `format.sh` | Cursor | `afterFileEdit` | Auto-formats files after edit (`gofmt` for Go, `jq` for JSON) | N/A (auto-corrects rather than blocking) |
-| `sign-commits.sh` | Cursor | `beforeShellExecution` | Same as Claude Code: requires `-s -S` on all commits | Any `git commit` without both signoff and GPG flags |
+| `sign-commits.sh` | Cursor | `beforeShellExecution` | Requires `-s -S` on all commits | Any `git commit` without both signoff and GPG flags |
 | `security-gate.sh` | Cursor | `beforeShellExecution` | Blocks known-dangerous shell commands | `rm -rf /`, `rm -rf ~`, fork bombs, disk writes (`> /dev/sda`, `mkfs`, `dd if=/dev`); warns on force-push to main/master |
 | `task-loop.sh` | Cursor | `stop` | Enforces loop iteration limit (default: 5) | Prevents infinite agent loops by stopping execution when the iteration count reaches the limit |
 | `context-monitor.sh` | Cursor | `stop` | Context health tracking placeholder | N/A (placeholder implementation — continue by default, extend as needed) |
@@ -906,8 +874,6 @@ This table covers the core enforcement hooks — the ones that implement the coo
 **Claude Code hooks** use an exit code contract: `exit 0` allows the operation, `exit 2` blocks it and sends stderr to Claude as feedback. This means blocked operations come with a human-readable explanation of why they were blocked and how to fix the situation. Claude reads this feedback and adjusts its behavior accordingly.
 
 **Cursor hooks** use a JSON output contract: `{"continue": true}` allows, `{"continue": false, "error": "..."}` blocks. The `afterFileEdit` hook always continues (it auto-corrects rather than blocking). The `beforeShellExecution` hooks can block with an error or allow with an optional `permission` field that triggers a user confirmation prompt.
-
-**The escape hatch.** The `tdd-guard.sh` hook respects the environment variable `SKIP_TDD_GUARD=1` for exceptional cases (hotfix branches, generated code, scaffold commits where tests cannot meaningfully precede the scaffolding). This should be used sparingly and with intentionality, not as a routine bypass.
 
 ---
 
@@ -919,7 +885,7 @@ Every architectural choice in this system was made deliberately. This section ex
 
 The workbench branch is planning and coordination state, not project history. If it were pushed to the remote, it would pollute the branch list, show up in CI, and confuse contributors who see a branch called `agents-workbench` with no obvious purpose and no corresponding work. It would also create a footgun: pushing coordination state to the remote suggests it should be reviewed, merged, or maintained as part of the project — none of which is true.
 
-By keeping it local-only (enforced by `prevent-push-workbench.sh`), the architecture makes the workbench's purpose explicit: it is ephemeral scaffolding for the current developer's workflow, not part of the project's permanent record.
+By keeping it local-only (enforced by the `Bash(git push * agents-workbench*)` deny rule), the architecture makes the workbench's purpose explicit: it is ephemeral scaffolding for the current developer's workflow, not part of the project's permanent record.
 
 ### Why branch from the remote ref?
 
@@ -931,7 +897,7 @@ The worktree creation command fetches from the remote immediately before creatin
 
 The most common mistake in a worktree-based workflow is editing the wrong directory. You intend to edit `.worktrees/my-feature/pkg/auth/refresh.go` but you accidentally edit `pkg/auth/refresh.go` in the main checkout (which is on `agents-workbench`). The change looks identical in the editor. You will not notice until you try to commit from the worktree and find the file is unmodified there.
 
-The `enforce-worktree.sh` hook catches this accident at the point of the edit, before any damage is done. It tells you exactly what file you tried to edit and exactly how to create a worktree to edit it in. The agent (or developer) is redirected rather than frustrated.
+Keeping source edits out of the workbench, by rule and through the worktree skills, avoids this accident.
 
 More broadly, making the workbench read-only for source makes the architecture self-documenting: if you are on `agents-workbench`, you are in planning mode, not implementation mode.
 
@@ -943,11 +909,11 @@ Hooks fire automatically, without requiring anyone to remember. They encode the 
 
 This is especially important for AI agents: they have no inherent understanding of your workflow conventions. They will do whatever produces code that satisfies the prompt. Hooks are the mechanism by which workflow discipline is enforced on agents that cannot internalize it through social norms.
 
-### Why TDD hooks?
+### Why TDD discipline?
 
-AI coding agents are prompt-satisfying machines. If the prompt is "implement this feature," they implement the feature. They do not spontaneously write a failing test first. Without `tdd-guard.sh`, an AI agent asked to build a feature will produce implementation-first code every time.
+AI coding agents are prompt-satisfying machines. If the prompt is "implement this feature," they implement the feature. They do not spontaneously write a failing test first.
 
-The `tdd-guard.sh` hook makes TDD non-optional for implementation files. The agent is blocked from writing implementation until it has written a test. This is not about distrust of AI — it is about the same discipline that applies to human developers. TDD is valuable because it forces you to think about the interface and behavior before the implementation. Hooks make this discipline apply equally to agents and humans.
+The toolkit no longer blocks implementation writes with a hook. Test-first order is carried by `rules/testing.md`, loaded into every session, and by the TDD skills; the `test-quality-lint.sh` hook checks the tests themselves, blocking tautological and assertion-free tests at write time. TDD is valuable because it forces you to think about the interface and behavior before the implementation, and that applies equally to agents and humans.
 
 ### Why signed commits?
 
@@ -1130,7 +1096,7 @@ relying on it.
 What this configuration adds:
 
 - **Engineering standards** codified in `CLAUDE.md` — a mandatory brainstorm-first policy, a full TDD protocol (Plan→Red→Green→Refactor), an iteration budget, and a clear priority stack (Security > Correctness > Performance > Style).
-- **Enforcement hooks** that make the standards machine-checkable — core shell scripts that intercept file writes and Bash commands before Claude executes them, blocking violations with actionable error messages. The toolkit ships more hooks for verification, audit logging, and budget governance; see [Engineering Discipline](engineering-discipline.md) for the full catalog.
+- **A small hook set** for what permissions cannot express: test-quality linting, a Bash audit log, session-goal and graph nudges, plus opt-in hooks for budget governance and verification; see [Engineering Discipline](engineering-discipline.md).
 - **A plugin ecosystem** — five official plugins covering code review, code simplification, Go and C/C++ language server integration, and the `superpowers` workflow engine that drives brainstorming, TDD, worktree management, and parallel agent dispatch.
 - **A fine-grained permissions model** — explicit allow/deny/ask lists for every tool Claude can call, plus a sandbox with network restrictions for remote use.
 
@@ -1141,12 +1107,14 @@ What this configuration adds:
 ├── CLAUDE.md               # Engineering standards injected into every session
 ├── settings.json           # Permissions, hooks, plugins, sandbox, env vars
 ├── hooks/
-│   ├── inject-date.sh      # SessionStart: inject current date into context
-│   ├── sign-commits.sh     # PreToolUse/Bash: enforce DCO signoff + GPG signature
-│   ├── prevent-push-workbench.sh  # PreToolUse/Bash: block pushing agents-workbench
-│   ├── enforce-worktree.sh # PreToolUse/Write+Edit: block source edits on coordination branch
-│   ├── tdd-guard.sh        # PreToolUse/Write+Edit: block impl writes without a test
-│   └── validate-year.sh    # PreToolUse/Write: block stale copyright years in new files
+│   ├── session-goal-init.sh       # SessionStart: nudge to capture a session goal when none exists
+│   ├── graphify-graph-hint.sh     # SessionStart: point at the Graphify graph when one exists
+│   ├── test-quality-lint.sh       # PostToolUse/Write+Edit: block tautological or assertion-free tests
+│   ├── bash-audit-log.sh          # PostToolUse/Bash: append every command to the audit log
+│   ├── ai-tell-guard.py           # PreToolUse/Write+Edit (not wired here): block emoji, em-dashes, filler words
+│   ├── budget-governor.sh         # Stop (not wired here): token-budget advisory
+│   ├── done-hook.sh               # Stop (not wired here): surface evidence against the session goal
+│   └── validate-recommendation.sh # PreToolUse/AskUserQuestion (not wired here): route "(Recommended)" to the panel
 ├── plugins/
 │   └── installed_plugins.json
 ├── .claudeignore           # Patterns excluded from Claude's context window
@@ -1154,7 +1122,7 @@ What this configuration adds:
 └── remote-settings.json    # Network restrictions for sandboxed/remote use
 ```
 
-The `hooks/` subtree above lists the **core** enforcement hooks documented on this page. The toolkit ships more hooks — for verification, audit logging, and budget governance — under `.claude/hooks/`; see [Engineering Discipline](engineering-discipline.md) for the full catalog.
+The `hooks/` subtree above lists every Claude Code hook the toolkit ships. The shipped `settings.json` wires the first four; the rest are opt-in (registration snippets are in `.claude/hooks/README.md`). Guardrails that used to be hooks are now native Claude Code features, permission rules, or rules and skills; see [Hooks](#hooks) below.
 
 ---
 
@@ -1207,7 +1175,7 @@ Additional rules:
 
 - **Tests are contracts.** Never weaken, delete, or modify a test to make an implementation pass. If a test is wrong, that is a separate concern addressed in a separate commit.
 - **Batch size.** Smallest PR-sized chunks. One concern equals one PR.
-- **Hook guard.** The `tdd-guard.sh` hook (described below) mechanically enforces the Red-before-Green constraint at the filesystem level.
+- **No hook guard.** Red-before-Green is carried by `rules/testing.md`, the `tdd-protocol` skill and the superpowers `test-driven-development` skill, not by a hook; `test-quality-lint.sh` only checks the tests themselves.
 - **Escalation.** When a diff grows large, use isolated subagent contexts — one subagent writes the tests (Red), a separate subagent writes the implementation (Green). This eliminates same-author blind spots.
 
 ### agents-workbench Workflow
@@ -1300,11 +1268,18 @@ Secrets and credentials are blocked from both reading and writing:
 - Read: `.env`, `.env.*`, `secret*`, `credential*`, `*.pem`, `*.key`, `*id_rsa*`, `.ssh/*`, `.aws/*`, `.kube/config`, `*token*`, `*password*`
 - Write/Edit: `.env`, `.env.*`, `*secret*`, `*credential*`, `*.pem`, `*.key`
 
+The deny list also carries `Bash(git push * agents-workbench*)`, which keeps the local-only coordination branch off every remote.
+
 **Ask — requires confirmation before proceeding:**
 
 - `Bash(rm *)`, `Bash(rm -rf *)`
 - `Bash(git rebase *)`, `Bash(git reset --hard *)`, `Bash(git push --force *)`
 - `Bash(sudo *)`
+- Publishing commands: `git push`, `gh pr`/`gh issue`/`gh release`/`gh repo`/`gh gist` writes (create, merge, comment, review, edit, close, delete and similar), `gh workflow run`, `gh run rerun`/`cancel`, `gh secret`/`gh variable` writes, `gh api` with a write flag (`-X`, `--method`, `-f`, `-F`, `--field`, `--raw-field`, `--input`), and `glab mr`/`glab issue` writes
+
+`Bash(git *)` and `Bash(gh *)` sit in the allow list, but an `ask` rule takes precedence over an `allow` rule, so reads run unprompted and anything that publishes under your identity asks first.
+
+**Auto mode.** `autoMode.soft_deny` keeps the built-in defaults (`$defaults`) and adds one rule: publishing outside the machine (pushes, PR/MR/issue writes, write API calls, messages, shared files) needs your explicit approval of that specific action in the conversation.
 
 ### Suffix-wildcard Bash allows
 
@@ -1327,18 +1302,15 @@ a new tool needs unprompted version/help checks, add a scoped
 
 ### Hooks configuration
 
-Hooks are shell scripts that intercept Claude's tool calls before they execute. They receive tool input as JSON on stdin and signal allow (exit 0) or block (exit 2, with stderr surfaced to Claude as feedback).
+Hooks are scripts that Claude Code runs at lifecycle events (session start, before or after a tool call, on stop). They receive the event as JSON on stdin and signal allow (exit 0) or block (exit 2, with stderr surfaced to Claude as feedback).
 
 | Event | Matcher | Hook(s) |
 |-------|---------|---------|
-| `SessionStart` | — | `inject-date.sh` |
-| `PreToolUse` | `Bash` | `sign-commits.sh`, `prevent-push-workbench.sh` |
-| `PreToolUse` | `Write` | `enforce-worktree.sh`, `validate-year.sh`, `tdd-guard.sh` |
-| `PreToolUse` | `Edit` | `enforce-worktree.sh`, `tdd-guard.sh` |
+| `SessionStart` | (none) | `session-goal-init.sh`, `graphify-graph-hint.sh` |
+| `PostToolUse` | `Write\|Edit` | `test-quality-lint.sh` |
+| `PostToolUse` | `Bash` | `bash-audit-log.sh` |
 
-Note: `validate-year.sh` runs only on `Write` (new file creation) because existing files may legitimately carry older copyright years.
-
-This table covers the core enforcement hooks. `settings.json` also wires additional hooks for verification, audit logging, and budget governance; see [Engineering Discipline](engineering-discipline.md) for the full catalog.
+`ai-tell-guard.py`, `budget-governor.sh`, `done-hook.sh` and `validate-recommendation.sh` ship in `.claude/hooks/` but are not wired in this `settings.json`; see [Engineering Discipline](engineering-discipline.md).
 
 ### Plugins
 
@@ -1391,169 +1363,20 @@ Network access is unrestricted in normal (non-sandboxed) mode. When running remo
 
 ## Hooks
 
-All hooks live in `.claude/hooks/` and are registered in `settings.json`. Each hook reads tool input from stdin as JSON (parsed with `jq`), and exits with either 0 (allow) or 2 (block). Exit 2 causes Claude Code to surface the hook's stderr output back to Claude as an error message, giving the model actionable feedback about what to fix.
+All hooks live in `.claude/hooks/`; the ones wired in `settings.json` are listed under [Hooks configuration](#hooks-configuration). Each hook reads the event JSON from stdin and exits with either 0 (allow) or 2 (block). Exit 2 causes Claude Code to surface the hook's stderr output back to Claude as an error message, giving the model actionable feedback about what to fix.
 
-### inject-date.sh
+Hooks are kept for checks a permission rule cannot express. Guardrails that used to be hooks now live elsewhere:
 
-**Event:** `SessionStart`
+| Guardrail | Where it lives now |
+|-----------|--------------------|
+| Current date in context | Claude Code's own system context |
+| Signed commits | `commit.gpgsign` in your git config, plus the `-s -S` commit convention in `CLAUDE.md` |
+| `agents-workbench` stays local | the `Bash(git push * agents-workbench*)` deny rule |
+| Publishing needs approval | the `ask` rules and `autoMode.soft_deny` above |
+| TDD order, worktree isolation | `rules/testing.md`, `CLAUDE.md`, the `tdd-protocol` and `worktree-guide` skills, and the superpowers `test-driven-development` and `using-git-worktrees` skills |
+| Context usage | shown natively by Claude Code |
 
-Injects the current date and year into Claude's context at the start of every session (including resume, clear, and compact events). AI models frequently default to years from their training data when writing copyright headers, changelog entries, or commit messages. This hook corrects that.
-
-The hook writes to stdout, which Claude Code adds to session context:
-
-```
-TODAY: Thursday February 20, 2026
-CURRENT YEAR: 2026
-RULE: When writing dates or years in ANY context (copyright headers, license files,
-documentation, commit messages, changelogs, comments, code), always use 2026 as the
-current year. Never use years from training data or copy years from existing files in
-the project. New files get 2026. Year ranges in existing files being updated should
-end with 2026.
-```
-
-This hook pairs with `validate-year.sh`, which provides a second line of defense at write time.
-
-### sign-commits.sh
-
-**Event:** `PreToolUse` / `Bash`
-
-Intercepts every Bash command and checks whether it contains a `git commit`. If a commit is found, the hook verifies that both `-s` (DCO signoff) and `-S` (GPG signature) flags are present.
-
-The check handles commit commands in chained invocations:
-
-```bash
-# All of these are intercepted correctly:
-git commit -s -S -m "message"
-make build && git commit -s -S -m "message"
-git add . ; git commit -s -S -m "message"
-```
-
-If either flag is missing, the hook blocks the command and tells Claude exactly what to add:
-
-```
-Blocked: All commits must be signed. Add -s (signoff) and -S (GPG signature) flags.
-Use: git commit -s -S -m "message"
-```
-
-### prevent-push-workbench.sh
-
-**Event:** `PreToolUse` / `Bash`
-
-Blocks any attempt to push the `agents-workbench` branch to a remote. The hook handles two cases:
-
-1. **Explicit branch name** — catches `git push origin agents-workbench` and similar.
-2. **Implicit push while on the branch** — catches bare `git push`, `git push origin`, and `git push ... HEAD` when the current branch is `agents-workbench`.
-
-Error output when blocked by explicit branch name:
-
-```
-BLOCKED: agents-workbench is a local-only branch and must NEVER be pushed to any remote.
-This branch is the local coordination hub. Only feature branches from worktrees should be pushed.
-```
-
-Error output when blocked by implicit push while on the branch:
-
-```
-BLOCKED: You are on agents-workbench. This branch must NEVER be pushed.
-Switch to a worktree to push feature branches:
-  cd .worktrees/<name> && git push -u origin <branch>
-```
-
-### enforce-worktree.sh
-
-**Event:** `PreToolUse` / `Write` and `Edit`
-
-When the current branch is `agents-workbench`, this hook blocks writes to source code files. Only agent coordination files are writable on this branch:
-
-| Allowed path | Purpose |
-|-------------|---------|
-| `AGENTS.md` | Top-level agent coordination document |
-| `.agents/*` | Agent plans, task definitions |
-| `.worktrees/*` | Worktree-scoped files |
-| `docs/plans/*` | Planning documents |
-| `CLAUDE.md` | Engineering standards |
-| `.cursor/rules/*`, `.cursor/AGENTS.md` | Cursor IDE configuration |
-| `.gitignore`, `.cursorrules`, `.claudeignore` | Ignore files |
-
-On any other branch (including worktrees), all writes are permitted. The hook does nothing when not in a git repository.
-
-When blocked, the error message includes the exact commands needed to create a worktree:
-
-```
-BLOCKED: Source code is READ-ONLY on agents-workbench.
-File: src/mypackage/handler.go
-
-This branch is the coordination hub. Implementation happens in worktrees.
-Create a worktree (ALWAYS from remote ref, never local):
-  git fetch upstream 2>/dev/null && BASE="upstream/main" || { git fetch origin && BASE="origin/main"; }
-  git worktree add .worktrees/<name> -b <branch-name> "$BASE"
-
-Allowed files on agents-workbench:
-  AGENTS.md, .agents/*, .worktrees/*, docs/plans/*, CLAUDE.md, .cursor/rules/*, .gitignore
-```
-
-### tdd-guard.sh
-
-**Event:** `PreToolUse` / `Write` and `Edit`
-
-Enforces the TDD Red-before-Green constraint. When Claude attempts to write or edit an implementation file, this hook checks whether the TDD cycle is active. If not, the write is blocked.
-
-**Always allowed (no check):**
-
-- Test files: `*_test.go`, `*_test.*`, `*.test.*`, `*.spec.*`, `test_*.py`, files under `tests/`, `test/`, `__tests__/`
-- Configuration and documentation: `.json`, `.yaml`, `.md`, `.toml`, `.cfg`, `.sh`, `Makefile`, `Dockerfile`, `.proto`, `.tf`, and many others
-- Coordination files: `CLAUDE.md`, `AGENTS.md`, `.agents/*`, `docs/*`
-
-**For implementation files, two checks run in order:**
-
-1. **Active TDD cycle check** — If any test file has been modified (staged or unstaged) in the current git session, the TDD cycle is considered active and the write is allowed.
-2. **Test file existence check** — If no test file has been modified, the hook looks for a corresponding test file on disk at standard locations (`<name>_test.<ext>`, `<name>.test.<ext>`, `tests/<name>_test.<ext>`, etc.). If found, the write is allowed (the tests exist, even if not recently modified). If no test file exists at all, the write is blocked.
-
-The hook also allows writes during git merge, cherry-pick, revert, and rebase operations, since those involve integration work rather than new implementation.
-
-**Escape hatch** for hotfixes and generated code:
-
-```bash
-SKIP_TDD_GUARD=1 # set in environment before the write
-```
-
-When blocked:
-
-```
-TDD GUARD: No test file found for implementation file.
-File: src/mypackage/handler.go
-
-Write the failing test FIRST (Red phase), then implement.
-Expected test file locations:
-  src/mypackage/handler_test.go
-  src/mypackage/handler.test.go
-  src/mypackage/tests/handler_test.go
-```
-
-### validate-year.sh
-
-**Event:** `PreToolUse` / `Write` (new files only)
-
-A second line of defense against stale copyright years, operating at write time. Where `inject-date.sh` provides a proactive rule in context, `validate-year.sh` is a reactive check that inspects the content of a file before it is created.
-
-The hook only runs on **new files** — if the file path already exists on disk, the hook exits immediately. Existing files may legitimately have older years in their copyright history.
-
-For new files, the hook scans content for copyright indicator lines matching:
-
-- `Copyright YYYY`
-- `SPDX-FileCopyrightText: YYYY`
-- `(c) YYYY` / `(C) YYYY` / `© YYYY`
-
-If a matched line contains a four-digit year that is not the current year, the write is blocked. Year ranges are valid as long as the current year appears somewhere in the range (e.g., `2020-2026` passes when the current year is 2026).
-
-Example error:
-
-```
-BLOCKED: New file has copyright/license header with year <STALE_YEAR> instead of 2026.
-File: src/mypackage/handler.go
-
-Fix: Replace <STALE_YEAR> with 2026 (or use a range ending in 2026, e.g., <STALE_YEAR>-2026).
-```
+Per-hook behavior for the hooks that remain is documented in `.claude/hooks/README.md` and in each hook's header comment.
 
 ---
 
@@ -2768,9 +2591,9 @@ These skills are provided by the superpowers plugin and live in the Claude Code 
 | `executing-plans` | Executes an approved plan task-by-task in a separate session, with checkpoints between tasks for review | For launching plan execution in a fresh context, reducing context-window pollution |
 | `subagent-driven-development` | Dispatches a fresh subagent per task with a two-stage review gate (spec review + quality review) | For executing a plan within the current session, where per-task isolation matters |
 | `dispatching-parallel-agents` | Detects independent tasks and launches them concurrently, each in its own worktree | When two or more tasks have no shared state or file overlap |
-| `test-driven-development` | Enforces the RED → GREEN → REFACTOR cycle with explicit phase signals; blocks implementation without a failing test | During any implementation work. Pairs with the `tdd-guard.sh` hook |
+| `test-driven-development` | Enforces the RED → GREEN → REFACTOR cycle with explicit phase signals; blocks implementation without a failing test | During any implementation work. Pairs with `rules/testing.md` and the `test-quality-lint.sh` hook |
 | `systematic-debugging` | Structured bug investigation: reproduce → isolate → hypothesize → verify → fix. Requires evidence before proposing a change | When encountering bugs, test failures, or unexpected behavior |
-| `using-git-worktrees` | Creates an isolated git worktree branched from the remote default ref, placing it in `.worktrees/<name>/` | Before starting any feature work. Enforced by the `enforce-worktree.sh` hook |
+| `using-git-worktrees` | Creates an isolated git worktree branched from the remote default ref, placing it in `.worktrees/<name>/` | Before starting any feature work. Discipline carried by `CLAUDE.md` |
 | `finishing-a-development-branch` | Guides branch completion: runs verification, presents options (merge, open PR, or clean up), and updates `AGENTS.md` | When implementation is complete and all tests pass |
 | `verification-before-completion` | Requires running the actual verification commands (build, test, lint) and confirming their output before claiming a task is done | Before committing or opening a PR |
 | `requesting-code-review` | Formats and submits work for review with a structured report covering changes, test coverage, and open questions | After completing implementation and passing verification |
@@ -2916,7 +2739,7 @@ Claude Code skills and Cursor commands enforce the same engineering workflow fro
 
 **Cursor commands focus on agent orchestration.** They coordinate multiple specialized agents to accomplish broader tasks. `/architect` runs four agents in sequence to explore an architecture decision. `/quality` fans out to four agents in parallel to review different risk dimensions. `/merge-train` manages a multi-PR pipeline from dependency analysis through post-merge verification. These commands operate at the level of a team — each agent is a specialist, and the command is the workflow that coordinates them.
 
-**The same hooks enforce the same rules in both tools.** Signed commits (`sign-commits.sh`), TDD discipline (`tdd-guard.sh`), and worktree isolation (`enforce-worktree.sh`) run as Claude Code hooks. The Cursor commands independently enforce these same rules in their own flows: `/git-polish` requires `-S -s` flags, `/worktree` always branches from the remote ref, `/code` commits atomically with `-s -S`.
+**Both tools hold the same rules, by different mechanisms.** In Claude Code, signed commits come from `commit.gpgsign` in git config, the local-only workbench branch from a `git push` deny rule, and TDD and worktree discipline from rules and skills rather than hooks. The Cursor commands independently enforce these same rules in their own flows: `/git-polish` requires `-S -s` flags, `/worktree` always branches from the remote ref, `/code` commits atomically with `-s -S`.
 
 **You can use both tools on the same codebase.** Use Claude Code in the terminal for planning, TDD cycles, and hook-enforced discipline. Use Cursor in the editor for architecture exploration, quality reviews, and parallel execution of independent tasks. The `AGENTS.md` file serves as the shared task ledger that both tools read and update.
 

@@ -46,7 +46,7 @@ jq --version
 
 ### GPG with a signing key
 
-Commits made during Claude Code sessions are enforced to be signed. You need GPG installed and a signing key configured.
+Commits are signed through your git config (`commit.gpgsign true` below), not through a hook. You need GPG installed and a signing key configured.
 
 ```bash
 # macOS
@@ -142,20 +142,9 @@ If any file is missing the executable bit:
 chmod +x ~/.claude/hooks/*.sh
 ```
 
-### Signed commit enforcement
+### Publish commands ask first
 
-Open a Claude Code session inside any Git repository and ask it to commit something without the `-s -S` flags. The `sign-commits.sh` hook should block the commit and ask you to use `git commit -s -S -m "..."` instead.
-
-### TDD guard
-
-In a Claude Code session, ask it to write an implementation file (for example, a new `.go` or `.py` file) without first creating a corresponding test file. The `tdd-guard.sh` hook should block the write and prompt you to write the test first.
-
-To bypass for a one-off case (for example, when adding a config file that genuinely has no test), export the variable before the file write/edit operation that triggers the hook:
-
-```bash
-export SKIP_TDD_GUARD=1
-# then perform the write/edit operation that triggers tdd-guard.sh
-```
+Open a Claude Code session inside any Git repository and ask it to run `git push` or `gh pr create`. Both match `permissions.ask` rules in `settings.json`, so Claude Code should prompt you before running them. Pushing the `agents-workbench` branch by name is denied outright.
 
 ### Claude Code plugins loaded
 
@@ -185,7 +174,7 @@ From inside the project you want to work in, run the shipped setup script:
 ~/.claude/scripts/setup-workbench.sh
 ```
 
-This creates the local-only coordination branch and seeds an `AGENTS.md`. The branch is where you plan work, write `AGENTS.md`, and keep `.agents/plans/` documents; the `prevent-push-workbench.sh` hook keeps it from ever being pushed, and `enforce-worktree.sh` keeps source code read-only on it. See [Architecture](architecture.md) for the exact branch name and the enforcement details.
+This creates the local-only coordination branch and seeds an `AGENTS.md`. The branch is where you plan work, write `AGENTS.md`, and keep `.agents/plans/` documents; the `Bash(git push * agents-workbench*)` deny rule keeps it from being pushed, and by convention source code is only edited in worktrees, never on it. See [Architecture](architecture.md) for the exact branch name and the enforcement details.
 
 ### Step 2: Create a worktree for your feature
 
@@ -200,7 +189,7 @@ cd .worktrees/my-feature
 
 ### Step 3: Write a failing test first
 
-The TDD guard requires a test file to exist before you can write implementation. Create your test:
+Test first: `rules/testing.md` and the TDD skills require a failing test before implementation. Create your test:
 
 ```bash
 # Example for a Go project
@@ -211,11 +200,11 @@ go test ./pkg/myfeature/...
 
 ### Step 4: Write the implementation
 
-Now that a test file exists, the TDD guard will allow implementation files. Write the minimum code to make the test pass.
+Write the minimum code to make the test pass.
 
 ### Step 5: Commit with signing flags
 
-The `sign-commits.sh` hook enforces both a DCO sign-off (`-s`) and a GPG signature (`-S`):
+The commit convention is a DCO sign-off (`-s`) and a GPG signature (`-S`); with `commit.gpgsign true` set, git signs every commit:
 
 ```bash
 git add .
@@ -223,6 +212,8 @@ git commit -s -S -m "feat: add myfeature"
 ```
 
 ### Step 6: Push and open a PR
+
+Both commands match `permissions.ask` rules, so Claude Code asks before running them.
 
 ```bash
 git push -u origin feat/my-feature
@@ -304,17 +295,6 @@ git worktree list
 # Remove stale entries
 git worktree prune
 ```
-
-### TDD guard blocking unexpectedly
-
-The guard checks for the presence of a test file before allowing implementation writes. If it is blocking something that genuinely does not need a test (configuration files, generated files, documentation):
-
-```bash
-export SKIP_TDD_GUARD=1
-# then perform the write/edit operation that triggers tdd-guard.sh
-```
-
-Use this sparingly. The guard exists to enforce TDD discipline. Note that `SKIP_TDD_GUARD` is checked by the Write/Edit hook, not by `git commit`, so it must be set in the environment before the file operation.
 
 ### Deploy overwrote my local changes
 

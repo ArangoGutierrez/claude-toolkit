@@ -7,8 +7,36 @@ the matching event, then deploy the file into `~/.claude/` (e.g. via
 `scripts/deploy.sh`). Every command below uses `$HOME/.claude/hooks/…` so the
 same `settings.json` works on any machine.
 
-Registration snippets for the three evidence-pipeline hooks follow. Each block
-is additive — merge it into any existing array for that event rather than
+## What ships, and what is wired
+
+| Hook | Event | Wired in `settings.json` |
+|------|-------|--------------------------|
+| `session-goal-init.sh` | `SessionStart` | yes |
+| `graphify-graph-hint.sh` | `SessionStart` | yes |
+| `test-quality-lint.sh` | `PostToolUse` (`Write\|Edit`) | yes |
+| `bash-audit-log.sh` | `PostToolUse` (`Bash`) | yes |
+| `ai-tell-guard.py` | `PreToolUse` (`Write\|Edit\|NotebookEdit`, plus `Bash` for commit trailers) | no, opt-in |
+| `budget-governor.sh` | `Stop` | no, opt-in |
+| `done-hook.sh` | `Stop` | no, opt-in |
+| `validate-recommendation.sh` | `PreToolUse` (`AskUserQuestion`) | no, opt-in |
+
+The hook set is deliberately small: native Claude Code settings come first, and
+a hook exists only for a check no setting can express. Jobs that earlier hooks
+did now live here instead:
+
+- **Current date:** Claude Code's own system context carries it.
+- **Signed commits:** `commit.gpgsign` in git config, plus the `-s -S` commit
+  convention in `CLAUDE.md`.
+- **`agents-workbench` stays local:** the `Bash(git push * agents-workbench*)`
+  deny rule in `settings.json`.
+- **Publishing needs approval:** `permissions.ask` rules for `git push` and
+  `gh`/`glab` write commands, plus `autoMode.soft_deny`.
+- **TDD order and worktree isolation:** `rules/testing.md`,
+  `CLAUDE.md`, and the TDD and worktree skills.
+- **Context usage:** shown natively by Claude Code.
+
+Registration snippets for two of the evidence-pipeline hooks follow. Each block
+is additive: merge it into any existing array for that event rather than
 replacing what's there.
 
 ## `bash-audit-log.sh` — PostToolUse audit log

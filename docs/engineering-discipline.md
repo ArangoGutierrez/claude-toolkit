@@ -32,21 +32,25 @@ call, no judgment — the same input always produces the same decision.
 
 That determinism is the whole point. A hook cannot be talked out of its rule,
 cannot forget under deadline, and applies identically to a human and to an
-agent that has no idea your team even has the convention. The shipped
-enforcement hooks each close one recurring gap:
+agent that has no idea your team even has the convention.
 
-| Hook | Fires on | Closes the gap |
-|------|----------|----------------|
-| `sign-commits.sh` | every `git commit` | commits missing `-s` (DCO) or `-S` (GPG) |
-| `tdd-guard.sh` | Write/Edit of an implementation file | implementation written before any test exists |
-| `enforce-worktree.sh` | Write/Edit on the coordination branch | source edited on the wrong branch |
-| `prevent-push-workbench.sh` | every `git push` | the local-only coordination branch leaking to a remote |
-| `validate-year.sh` | new-file creation | a stale training-data year in a copyright header |
+The cheapest deterministic gate is one Claude Code already has: a permission
+rule. The toolkit reaches for a native mechanism first and writes a hook only
+for what no setting can express:
 
-The lesson generalizes past this list: when a rule is worth having, express it
-as a hook that blocks the violation with an actionable message, not as a bullet
-in a style guide. The full hook reference — every event, matcher, and error
-message — lives in [Claude Code Configuration](claude-code.md#hooks), and the
+| Gap | Closed by |
+|-----|-----------|
+| the local-only coordination branch leaking to a remote | the `Bash(git push * agents-workbench*)` deny rule |
+| publishing (push, PR/issue/release writes, write API calls) without approval | `permissions.ask` rules plus `autoMode.soft_deny` |
+| unsigned commits | `commit.gpgsign` in git config, plus the `-s -S` commit convention |
+| a stale training-data date | Claude Code's own system context, which carries the current date |
+| implementation before a test, source edited outside a worktree | `rules/testing.md`, `CLAUDE.md`, and the TDD and worktree skills |
+| theater tests written to disk | `test-quality-lint.sh` (`PostToolUse` on Write/Edit) |
+
+The lesson generalizes past this list: when a rule is worth having, make it a
+setting or a hook that blocks the violation with an actionable message, not a
+bullet in a style guide. Which hooks are wired, and where each replaced hook's
+job went, is in [Claude Code Configuration](claude-code.md#hooks), and the
 scripts themselves are in [`.claude/hooks/`](https://github.com/ArangoGutierrez/claude-toolkit/tree/main/.claude/hooks/).
 
 ---
@@ -58,12 +62,10 @@ claim and the evidence for it are different things, and only one of them
 survives review. The toolkit ships two hooks that make evidence structural
 rather than optional.
 
-**`verify-gate.sh`** is a `Stop` hook. It scans the session transcript: if
-source files changed this session but no test, build, or lint command ran, it
-blocks the stop once with a nudge to actually verify. It does not judge
-pass or fail — the bar is simply "a verification command ran." It fails open on
-any error and honors `export VERIFY_GATE=off` as an escape hatch. The full
-contract is in [`verify-gate.README.md`](https://github.com/ArangoGutierrez/claude-toolkit/blob/main/.claude/hooks/verify-gate.README.md).
+**`done-hook.sh`** is an opt-in `Stop` hook. It reads the acceptance bullets in
+the session goal file (written by `/goal`) and matches each one against the Bash
+audit log, so the evidence for every bullet, or its absence, is surfaced before
+the session ends. It always exits 0.
 
 **`bash-audit-log.sh`** is a `PostToolUse` hook. It appends one line per Bash
 command the agent runs to a dated log under `~/.claude/audit/`, folding
@@ -73,7 +75,8 @@ marker, and redacting URL-embedded credentials and `--token` / `--password` /
 an audit log must never block the work it records.
 
 Together they encode a single habit: **produce the evidence as you go, and keep
-a record of what was actually run.** Registration snippets for both hooks are in
+a record of what was actually run.** `bash-audit-log.sh` is wired in the
+shipped `settings.json`; registration snippets are in
 [`.claude/hooks/README.md`](https://github.com/ArangoGutierrez/claude-toolkit/blob/main/.claude/hooks/README.md).
 
 ---

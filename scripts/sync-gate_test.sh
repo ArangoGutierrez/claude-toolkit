@@ -30,20 +30,20 @@ grep -q 'sync-lib.sh' "$CAPTURE" && grep -q 'sync-lib.sh' "$DIFF" \
   || fail "T1 one or both scripts do not source sync-lib.sh"
 
 # T2: curated exact-file skip. Catches: the original diff.sh false-drift bug
-# where learned-anti-patterns.md was CURATED in capture.sh but not diff.sh.
+# where the anti-patterns file was CURATED in capture.sh but not diff.sh.
 repo="$tmproot/t2-repo"; home="$tmproot/t2-home"
-mkdir -p "$repo/.claude/rules" "$home/.claude/rules"
+mkdir -p "$repo/.claude/skills/anti-patterns" "$home/.claude/skills/anti-patterns"
 git init -q "$repo"
-echo "REPO_CONTENT_X" > "$repo/.claude/rules/learned-anti-patterns.md"
+echo "REPO_CONTENT_X" > "$repo/.claude/skills/anti-patterns/learned.md"
 git -C "$repo" add -A
-echo "LIVE_CONTENT_Y" > "$home/.claude/rules/learned-anti-patterns.md"
+echo "LIVE_CONTENT_Y" > "$home/.claude/skills/anti-patterns/learned.md"
 out="$(HOME="$home" REPO_DIR="$repo" bash "$CAPTURE" --claude-only 2>&1)"; rc=$?
-content="$(cat "$repo/.claude/rules/learned-anti-patterns.md")"
+content="$(cat "$repo/.claude/skills/anti-patterns/learned.md")"
 [ "$rc" -eq 0 ] && [ "$content" = "REPO_CONTENT_X" ] \
   && pass "T2 curated exact-file left untouched by capture" \
   || fail "T2 capture rc=$rc, content=$content: $out"
 out="$(HOME="$home" REPO_DIR="$repo" bash "$DIFF" --claude-only 2>&1)"
-echo "$out" | grep -q 'learned-anti-patterns.md' \
+echo "$out" | grep -q 'anti-patterns/learned.md' \
   && fail "T2 diff.sh listed curated file as changed: $out" \
   || pass "T2 diff.sh silent on curated file"
 

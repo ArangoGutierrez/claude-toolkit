@@ -115,7 +115,7 @@ b. **QA Engineer SECOND** (on `agents-workbench`, read-only)
    - Validates in worker's worktree (`cd .worktrees/<feature>`)
    - Runs CI-equivalent checks locally
    - Verifies PE review comment exists
-   - **Sole writer** to `rules/learned-anti-patterns.md` (uses `audit/.anti-patterns.lock`)
+   - **Sole writer** to `skills/anti-patterns/learned.md` (uses `audit/.anti-patterns.lock`)
    - Only agent authorized to run `gh pr ready`
 
 c. **Workers LAST** (each in own worktree)

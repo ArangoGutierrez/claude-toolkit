@@ -6,7 +6,9 @@ set -o pipefail
 
 SCRIPT_DIR="$(cd "$(dirname "$0")" && pwd)"
 GOAL_BIN="$(cd "$SCRIPT_DIR/.." && pwd)/goal.sh"
-TMP="$(mktemp -d)"
+# Template under $TMPDIR: bare `mktemp -d` on macOS picks /var/folders, which
+# the Bash sandbox denies.
+TMP="$(mktemp -d "${TMPDIR:-/tmp}/goal-test.XXXXXX")"
 trap 'rm -rf "$TMP"' EXIT
 
 PASS=0
@@ -49,19 +51,27 @@ else
   echo "PASS: scenario 2 — Amendment stanza appended"; PASS=$((PASS+1))
 fi
 
-# Scenario 3: malformed input (no Goal: line) → warning but written
-UUID3="goalt003-aaaa-bbbb-cccc-000000000003"
-HOME3="$TMP/h3"
-INPUT3="not-a-goal-format"
-STDERR3=$(run_goal "$HOME3" "$UUID3" "$INPUT3" 2>&1 >/dev/null)
-FILE3="$HOME3/.claude/audit/session-goals/$UUID3.md"
-if ! echo "$STDERR3" | grep -q "missing 'Goal: '"; then
-  echo "FAIL: scenario 3 — no warning emitted"; FAIL=$((FAIL+1))
-elif [ ! -f "$FILE3" ]; then
-  echo "FAIL: scenario 3 — file not written despite warning"; FAIL=$((FAIL+1))
-else
-  echo "PASS: scenario 3 — malformed input warns but writes"; PASS=$((PASS+1))
-fi
+# Scenario 3: first stanza with no Goal: line -> refused, rc 2, nothing written.
+# An input file that goal.sh could not read arrives as empty text, and the old
+# soft check wrote a goal-less Initial stanza at rc 0, leaving /done nothing to
+# check. 3b is that empty input.
+WANT3="[goal] ERROR: input has no 'Goal: ' line; nothing written (a first stanza needs one)"
+for case3 in "3:not-a-goal-format" "3b:"; do
+  id3="${case3%%:*}"; INPUT3="${case3#*:}"
+  UUID3="goalt00${id3}-aaaa-bbbb-cccc-000000000003"
+  HOME3="$TMP/h$id3"
+  STDERR3=$(run_goal "$HOME3" "$UUID3" "$INPUT3" 2>&1 >/dev/null); RC3=$?
+  FILE3="$HOME3/.claude/audit/session-goals/$UUID3.md"
+  if [ "$RC3" -ne 2 ]; then
+    echo "FAIL: scenario $id3: want rc 2, got $RC3"; FAIL=$((FAIL+1))
+  elif [ "$STDERR3" != "$WANT3" ]; then
+    echo "FAIL: scenario $id3: stderr was: $STDERR3"; FAIL=$((FAIL+1))
+  elif [ -e "$FILE3" ]; then
+    echo "FAIL: scenario $id3: goal file written despite refusal"; FAIL=$((FAIL+1))
+  else
+    echo "PASS: scenario $id3: first stanza without Goal: refused, nothing written"; PASS=$((PASS+1))
+  fi
+done
 
 # Scenario 4: 'amend' keyword stripped, behavior unchanged
 UUID4="goalt004-aaaa-bbbb-cccc-000000000004"
@@ -75,6 +85,20 @@ elif ! grep -q "Goal: stripped X" "$FILE4"; then
   echo "FAIL: scenario 4 — Goal line missing after strip"; FAIL=$((FAIL+1))
 else
   echo "PASS: scenario 4 — 'amend' keyword stripped"; PASS=$((PASS+1))
+fi
+
+# Scenario 5: an amendment may omit Goal: (it can restate only Budget: or
+# Acceptance:), so it still warns and writes.
+INPUT5=$'Budget: 50k'
+STDERR5=$(run_goal "$HOME1" "$UUID1" "$INPUT5" 2>&1 >/dev/null); RC5=$?
+if [ "$RC5" -ne 0 ]; then
+  echo "FAIL: scenario 5: amendment without Goal: refused (rc=$RC5)"; FAIL=$((FAIL+1))
+elif ! echo "$STDERR5" | grep -qF "[goal] WARNING: input missing 'Goal: ' line"; then
+  echo "FAIL: scenario 5: no warning: $STDERR5"; FAIL=$((FAIL+1))
+elif [ "$(grep -c '^## Amendment ' "$FILE1")" -ne 2 ] || ! grep -q '^Budget: 50k$' "$FILE1"; then
+  echo "FAIL: scenario 5: amendment not appended"; FAIL=$((FAIL+1))
+else
+  echo "PASS: scenario 5: amendment without Goal: warns and writes"; PASS=$((PASS+1))
 fi
 
 # Scenario A: cwd has a git origin → stanza records 'Origin: <url>'

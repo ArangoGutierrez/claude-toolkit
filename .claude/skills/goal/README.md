@@ -3,9 +3,11 @@
 `/goal Goal: <one-line goal>` plus an `Acceptance:` list records the current
 session's goal as a timestamped stanza in
 `~/.claude/audit/session-goals/<session-uuid>.md`, so a later verification
-step has something concrete to check the work against. It never blocks: a
-missing `Goal:` line or `Acceptance:` section just prints a warning to
-stderr and the input is written anyway (soft rollout, not enforcement).
+step has something concrete to check the work against. The first stanza
+must carry a `Goal: ` line: without one goal.sh exits 2 and writes nothing,
+so that check never meets a goal-less file. Past that it does not block: an
+amendment without a `Goal: ` line, or any input without an `Acceptance:`
+section, prints a warning to stderr and is written anyway.
 
 ## When to use it
 
@@ -36,9 +38,11 @@ stderr and the input is written anyway (soft rollout, not enforcement).
       Amendment by whether the file exists, never by parsing for that word.
 
     > /goal just get the auth thing working
-    → No `Goal: ` line and no `Acceptance:` section, so goal.sh prints
-      `[goal] WARNING: input missing 'Goal: ' line` and a matching warning
-      for the missing Acceptance section to stderr, then writes the stanza
+    → No `Goal: ` line. With no goal file yet, goal.sh prints
+      `[goal] ERROR: input has no 'Goal: ' line; nothing written (a first
+      stanza needs one)`, exits 2 and writes nothing. As an amendment to an
+      existing goal it prints `[goal] WARNING: input missing 'Goal: ' line`
+      (plus one for the missing Acceptance section) and writes the stanza
       as given.
 
 ## Setup

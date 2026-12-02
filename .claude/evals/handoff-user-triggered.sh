@@ -48,7 +48,9 @@ BANNED=(
 # by mutation testing while writing this eval). The description is what sits in
 # the model's context permanently; the section is what it reads on invocation.
 # Both must survive.
-REQUIRED="ONLY when the user explicitly requests"
+# The slim skill listing shortened the description; the restriction survives as
+# this phrase.
+REQUIRED="Only when the user asks for a handoff"
 REQUIRED_SECTION="## When NOT to use"
 
 fail() { echo "EVAL $NAME: FAIL — $1"; exit 1; }

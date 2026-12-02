@@ -3,7 +3,7 @@
 set -uo pipefail
 SCRIPT_DIR="$(cd "$(dirname "$0")" && pwd)"
 SCAN="$SCRIPT_DIR/scan-config.sh"
-TMP="$(mktemp -d)"; trap 'rm -rf "$TMP"' EXIT
+TMP="$(mktemp -d "${TMPDIR:-/tmp}/scan-config-test.XXXXXX")" || { echo "FATAL: mktemp failed"; exit 1; }; trap 'rm -rf "$TMP"' EXIT
 PASS=0; FAIL=0
 
 # ---- dirty fixture ----
@@ -138,6 +138,23 @@ if [ "$RCMK" -eq 3 ]; then echo "PASS: mktemp failure exits with documented abor
 # (the shim always writes to stderr itself, so "stderr non-empty" alone would pass
 # even without a fix — assert scan-config's own "scan-config:"-prefixed line)
 if grep -q "^scan-config:" "$MKERR"; then echo "PASS: mktemp failure prints scan-config's own stderr diagnostic"; PASS=$((PASS+1)); else echo "FAIL: mktemp failure produced no scan-config diagnostic (only shim passthrough, if any): $(cat "$MKERR")"; FAIL=$((FAIL+1)); fi
+
+# ---- sandbox: the findings buffer must be created under $TMPDIR ----
+# A bare `mktemp` on macOS ignores TMPDIR and writes under /var/folders, which
+# the Claude Code sandbox denies, so every sandboxed scan aborted with rc=3.
+# The shim plays the sandbox: it refuses any path outside $TMPDIR and passes
+# the rest to the real mktemp.
+REAL_MKTEMP="$(command -v mktemp)"
+SBXBIN="$TMP/sbxbin"; SBXTMP="$TMP/sbxtmp"; mkdir -p "$SBXBIN" "$SBXTMP"
+cat > "$SBXBIN/mktemp" <<SBXSHIM
+#!/bin/bash
+for a in "\$@"; do case "\$a" in -*) ;; "\$TMPDIR"/*) exec "$REAL_MKTEMP" "\$@" ;; esac; done
+echo "mktemp: mkstemp failed: Operation not permitted (sandbox fixture)" >&2
+exit 1
+SBXSHIM
+chmod +x "$SBXBIN/mktemp"
+OUTSBX=$(TMPDIR="$SBXTMP" PATH="$SBXBIN:$PATH" bash "$SCAN" "$DIRTY" 2>&1); RCSBX=$?
+if [ "$RCSBX" -eq 2 ]; then echo "PASS: scan under a TMPDIR-only sandbox completes (rc=$RCSBX)"; PASS=$((PASS+1)); else echo "FAIL: scan under a TMPDIR-only sandbox exited $RCSBX, want 2: $OUTSBX"; FAIL=$((FAIL+1)); fi
 
 # ---- broad-perms: suffix-wildcard Bash grant must be flagged (issue #15b) ----
 # Fixture-only (not this repo's live settings.json) so this proves the DETECTOR,

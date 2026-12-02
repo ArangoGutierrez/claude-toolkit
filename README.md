@@ -8,8 +8,8 @@ A shareable toolkit of **Claude Code** and **Cursor IDE** configuration — skil
 hooks, rules, and agent workflows — that turns AI-assisted development into a
 disciplined engineering practice. You get TDD enforcement, GPG-signed commits,
 worktree isolation, agent-driven workflows, and a Graphify code-graph integration,
-all enforced by hooks at the toolchain level rather than written down in a
-convention doc that gets ignored. Clone, deploy, and every AI session follows the
+backed by permission rules, hooks and always-loaded rules rather than written
+down in a convention doc that gets ignored. Clone, deploy, and every AI session follows the
 same engineering standards automatically.
 
 ## What This Gives You
@@ -29,8 +29,8 @@ The goal of this toolkit is to tune Claude Code into a disciplined engineering
 system — one where the standards hold whether or not anyone remembers them.
 Six ideas do the load-bearing work:
 
-1. **Enforcement over convention** — hooks fire on every relevant action, so a
-   rule cannot be skipped "just this once."
+1. **Enforcement over convention**: permission rules and hooks apply to every
+   relevant action, so a rule cannot be skipped "just this once."
 2. **Evidence over claims** — verification runs before a session ends, and every
    command is logged; "it works" is backed by output, not assertion.
 3. **Budget governance** — token spend is surfaced as it happens, not after.
@@ -94,7 +94,7 @@ steps, and a first-session walkthrough.
 |-----------|-------|---------|
 | **CLAUDE.md** | 1 | Short always-on standards: approval before posting, signed commits, verify before claiming, design forks |
 | **settings.json** | 1 | Permissions, hook wiring, plugin config, environment |
-| **Hooks** | 20 | inject-date, sign-commits, prevent-push-workbench, enforce-worktree, validate-year, tdd-guard, auto-format, bash-audit-log, budget-governor, build-helpers, context-watch, mutation-gate, permission-denied, pre-compact-context, reflection-staleness, session-goal-init, test-dep-map, test-quality-lint, graphify-graph-hint, verify-gate |
+| **Hooks** | 8 | ai-tell-guard, bash-audit-log, budget-governor, done-hook, graphify-graph-hint, session-goal-init, test-quality-lint, validate-recommendation |
 | **Skills** | 16 | config-audit, eureka, go-review, goal, handoff, k8s-debug, kickoff, pr-review, pr-review-ingest, reflection, skill-eval, tdd-protocol, team-{plan,execute,shutdown}, worktree-guide — each ships a human-facing README; see the [Skills & Commands reference](docs/skills-and-commands.md) |
 | **Rules** | 7 | go/k8s/container conventions, security, shell-conventions, testing (path-scoped: each loads only when a matching file is read), graphify |
 | **Evals** | 1 | Failure→Eval framework (`.claude/evals/`) with a template and the `scripts/run-evals.sh` runner |
@@ -141,12 +141,12 @@ Full walkthrough: [Graphify guide](docs/graphify.md).
 
 ### Key Behaviors Enforced
 
-- **TDD Guard**: Blocks implementation files without corresponding test files
-- **Signed Commits**: All commits require `-s -S` (DCO + GPG)
-- **Worktree Isolation**: Source is read-only on the local coordination branch; implementation happens in `.worktrees/`
-- **Year Validation**: New files must use the current year in copyright headers
-- **Security Gate**: Blocks dangerous commands (`rm -rf /`, force-push to main)
-- **Auto-format & test-quality-lint**: PostToolUse hooks format code and check test quality on every Write/Edit
+- **Publish approval**: `git push` and `gh`/`glab` write commands are `permissions.ask` rules; `autoMode.soft_deny` holds the same line in auto mode
+- **Local-only coordination branch**: a deny rule blocks pushing `agents-workbench`
+- **Signed Commits**: the convention is `-s -S` (DCO + GPG); `commit.gpgsign` in git config signs every commit, and the DCO sign-off is a convention, not a hook
+- **TDD and Worktree Isolation**: carried by rules and skills; implementation happens in `.worktrees/`
+- **Security Gate** (Cursor): Blocks dangerous commands (`rm -rf /`, force-push to main)
+- **test-quality-lint**: a PostToolUse hook checks test quality on every Write/Edit
 - **Graph-first navigation**: When a Graphify graph exists, the agent is nudged to query it before raw search
 
 ## Documentation

@@ -465,8 +465,8 @@ post-hoc surprise.
 The most expensive test is the one that passes whether or not the code works. A
 green suite full of tautologies is worse than no suite: it manufactures
 confidence with no coverage behind it. The toolkit's
-[`constitution.md`](https://github.com/ArangoGutierrez/claude-toolkit/blob/main/.claude/rules/constitution.md) rule — loaded into every
-session — makes the standard explicit and non-negotiable:
+[`testing.md`](https://github.com/ArangoGutierrez/claude-toolkit/blob/main/.claude/rules/testing.md) rule, loaded whenever a test file is read,
+makes the standard explicit and non-negotiable:
 
 - **A test must fail when its subject is broken.** If deleting the code under
   test leaves the test green, the test proves nothing. Delete it and write a

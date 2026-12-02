@@ -7,7 +7,7 @@
 What this configuration adds:
 
 - **Engineering standards** codified in `CLAUDE.md` — a mandatory brainstorm-first policy, a full TDD protocol (Plan→Red→Green→Refactor), an iteration budget, and a clear priority stack (Security > Correctness > Performance > Style).
-- **Enforcement hooks** that make the standards machine-checkable — core shell scripts that intercept file writes and Bash commands before Claude executes them, blocking violations with actionable error messages. The toolkit ships more hooks for verification, audit logging, and budget governance; see [Engineering Discipline](engineering-discipline.md) for the full catalog.
+- **A small hook set** for what permissions cannot express: test-quality linting, a Bash audit log, session-goal and graph nudges, plus opt-in hooks for budget governance and verification; see [Engineering Discipline](engineering-discipline.md).
 - **A plugin ecosystem** — five official plugins covering code review, code simplification, Go and C/C++ language server integration, and the `superpowers` workflow engine that drives brainstorming, TDD, worktree management, and parallel agent dispatch.
 - **A fine-grained permissions model** — explicit allow/deny/ask lists for every tool Claude can call, plus a sandbox with network restrictions for remote use.
 
@@ -18,12 +18,14 @@ What this configuration adds:
 ├── CLAUDE.md               # Engineering standards injected into every session
 ├── settings.json           # Permissions, hooks, plugins, sandbox, env vars
 ├── hooks/
-│   ├── inject-date.sh      # SessionStart: inject current date into context
-│   ├── sign-commits.sh     # PreToolUse/Bash: enforce DCO signoff + GPG signature
-│   ├── prevent-push-workbench.sh  # PreToolUse/Bash: block pushing agents-workbench
-│   ├── enforce-worktree.sh # PreToolUse/Write+Edit: block source edits on coordination branch
-│   ├── tdd-guard.sh        # PreToolUse/Write+Edit: block impl writes without a test
-│   └── validate-year.sh    # PreToolUse/Write: block stale copyright years in new files
+│   ├── session-goal-init.sh       # SessionStart: nudge to capture a session goal when none exists
+│   ├── graphify-graph-hint.sh     # SessionStart: point at the Graphify graph when one exists
+│   ├── test-quality-lint.sh       # PostToolUse/Write+Edit: block tautological or assertion-free tests
+│   ├── bash-audit-log.sh          # PostToolUse/Bash: append every command to the audit log
+│   ├── ai-tell-guard.py           # PreToolUse/Write+Edit (not wired here): block emoji, em-dashes, filler words
+│   ├── budget-governor.sh         # Stop (not wired here): token-budget advisory
+│   ├── done-hook.sh               # Stop (not wired here): surface evidence against the session goal
+│   └── validate-recommendation.sh # PreToolUse/AskUserQuestion (not wired here): route "(Recommended)" to the panel
 ├── plugins/
 │   └── installed_plugins.json
 ├── .claudeignore           # Patterns excluded from Claude's context window
@@ -31,7 +33,7 @@ What this configuration adds:
 └── remote-settings.json    # Network restrictions for sandboxed/remote use
 ```
 
-The `hooks/` subtree above lists the **core** enforcement hooks documented on this page. The toolkit ships more hooks — for verification, audit logging, and budget governance — under `.claude/hooks/`; see [Engineering Discipline](engineering-discipline.md) for the full catalog.
+The `hooks/` subtree above lists every Claude Code hook the toolkit ships. The shipped `settings.json` wires the first four; the rest are opt-in (registration snippets are in `.claude/hooks/README.md`). Guardrails that used to be hooks are now native Claude Code features, permission rules, or rules and skills; see [Hooks](#hooks) below.
 
 ---
 
@@ -84,7 +86,7 @@ Additional rules:
 
 - **Tests are contracts.** Never weaken, delete, or modify a test to make an implementation pass. If a test is wrong, that is a separate concern addressed in a separate commit.
 - **Batch size.** Smallest PR-sized chunks. One concern equals one PR.
-- **Hook guard.** The `tdd-guard.sh` hook (described below) mechanically enforces the Red-before-Green constraint at the filesystem level.
+- **No hook guard.** Red-before-Green is carried by `rules/testing.md`, the `tdd-protocol` skill and the superpowers `test-driven-development` skill, not by a hook; `test-quality-lint.sh` only checks the tests themselves.
 - **Escalation.** When a diff grows large, use isolated subagent contexts — one subagent writes the tests (Red), a separate subagent writes the implementation (Green). This eliminates same-author blind spots.
 
 ### agents-workbench Workflow
@@ -177,11 +179,18 @@ Secrets and credentials are blocked from both reading and writing:
 - Read: `.env`, `.env.*`, `secret*`, `credential*`, `*.pem`, `*.key`, `*id_rsa*`, `.ssh/*`, `.aws/*`, `.kube/config`, `*token*`, `*password*`
 - Write/Edit: `.env`, `.env.*`, `*secret*`, `*credential*`, `*.pem`, `*.key`
 
+The deny list also carries `Bash(git push * agents-workbench*)`, which keeps the local-only coordination branch off every remote.
+
 **Ask — requires confirmation before proceeding:**
 
 - `Bash(rm *)`, `Bash(rm -rf *)`
 - `Bash(git rebase *)`, `Bash(git reset --hard *)`, `Bash(git push --force *)`
 - `Bash(sudo *)`
+- Publishing commands: `git push`, `gh pr`/`gh issue`/`gh release`/`gh repo`/`gh gist` writes (create, merge, comment, review, edit, close, delete and similar), `gh workflow run`, `gh run rerun`/`cancel`, `gh secret`/`gh variable` writes, `gh api` with a write flag (`-X`, `--method`, `-f`, `-F`, `--field`, `--raw-field`, `--input`), and `glab mr`/`glab issue` writes
+
+`Bash(git *)` and `Bash(gh *)` sit in the allow list, but an `ask` rule takes precedence over an `allow` rule, so reads run unprompted and anything that publishes under your identity asks first.
+
+**Auto mode.** `autoMode.soft_deny` keeps the built-in defaults (`$defaults`) and adds one rule: publishing outside the machine (pushes, PR/MR/issue writes, write API calls, messages, shared files) needs your explicit approval of that specific action in the conversation.
 
 ### Suffix-wildcard Bash allows
 
@@ -204,18 +213,15 @@ a new tool needs unprompted version/help checks, add a scoped
 
 ### Hooks configuration
 
-Hooks are shell scripts that intercept Claude's tool calls before they execute. They receive tool input as JSON on stdin and signal allow (exit 0) or block (exit 2, with stderr surfaced to Claude as feedback).
+Hooks are scripts that Claude Code runs at lifecycle events (session start, before or after a tool call, on stop). They receive the event as JSON on stdin and signal allow (exit 0) or block (exit 2, with stderr surfaced to Claude as feedback).
 
 | Event | Matcher | Hook(s) |
 |-------|---------|---------|
-| `SessionStart` | — | `inject-date.sh` |
-| `PreToolUse` | `Bash` | `sign-commits.sh`, `prevent-push-workbench.sh` |
-| `PreToolUse` | `Write` | `enforce-worktree.sh`, `validate-year.sh`, `tdd-guard.sh` |
-| `PreToolUse` | `Edit` | `enforce-worktree.sh`, `tdd-guard.sh` |
+| `SessionStart` | (none) | `session-goal-init.sh`, `graphify-graph-hint.sh` |
+| `PostToolUse` | `Write\|Edit` | `test-quality-lint.sh` |
+| `PostToolUse` | `Bash` | `bash-audit-log.sh` |
 
-Note: `validate-year.sh` runs only on `Write` (new file creation) because existing files may legitimately carry older copyright years.
-
-This table covers the core enforcement hooks. `settings.json` also wires additional hooks for verification, audit logging, and budget governance; see [Engineering Discipline](engineering-discipline.md) for the full catalog.
+`ai-tell-guard.py`, `budget-governor.sh`, `done-hook.sh` and `validate-recommendation.sh` ship in `.claude/hooks/` but are not wired in this `settings.json`; see [Engineering Discipline](engineering-discipline.md).
 
 ### Plugins
 
@@ -268,169 +274,20 @@ Network access is unrestricted in normal (non-sandboxed) mode. When running remo
 
 ## Hooks
 
-All hooks live in `.claude/hooks/` and are registered in `settings.json`. Each hook reads tool input from stdin as JSON (parsed with `jq`), and exits with either 0 (allow) or 2 (block). Exit 2 causes Claude Code to surface the hook's stderr output back to Claude as an error message, giving the model actionable feedback about what to fix.
+All hooks live in `.claude/hooks/`; the ones wired in `settings.json` are listed under [Hooks configuration](#hooks-configuration). Each hook reads the event JSON from stdin and exits with either 0 (allow) or 2 (block). Exit 2 causes Claude Code to surface the hook's stderr output back to Claude as an error message, giving the model actionable feedback about what to fix.
 
-### inject-date.sh
+Hooks are kept for checks a permission rule cannot express. Guardrails that used to be hooks now live elsewhere:
 
-**Event:** `SessionStart`
+| Guardrail | Where it lives now |
+|-----------|--------------------|
+| Current date in context | Claude Code's own system context |
+| Signed commits | `commit.gpgsign` in your git config, plus the `-s -S` commit convention in `CLAUDE.md` |
+| `agents-workbench` stays local | the `Bash(git push * agents-workbench*)` deny rule |
+| Publishing needs approval | the `ask` rules and `autoMode.soft_deny` above |
+| TDD order, worktree isolation | `rules/testing.md`, `CLAUDE.md`, the `tdd-protocol` and `worktree-guide` skills, and the superpowers `test-driven-development` and `using-git-worktrees` skills |
+| Context usage | shown natively by Claude Code |
 
-Injects the current date and year into Claude's context at the start of every session (including resume, clear, and compact events). AI models frequently default to years from their training data when writing copyright headers, changelog entries, or commit messages. This hook corrects that.
-
-The hook writes to stdout, which Claude Code adds to session context:
-
-```
-TODAY: Thursday February 20, 2026
-CURRENT YEAR: 2026
-RULE: When writing dates or years in ANY context (copyright headers, license files,
-documentation, commit messages, changelogs, comments, code), always use 2026 as the
-current year. Never use years from training data or copy years from existing files in
-the project. New files get 2026. Year ranges in existing files being updated should
-end with 2026.
-```
-
-This hook pairs with `validate-year.sh`, which provides a second line of defense at write time.
-
-### sign-commits.sh
-
-**Event:** `PreToolUse` / `Bash`
-
-Intercepts every Bash command and checks whether it contains a `git commit`. If a commit is found, the hook verifies that both `-s` (DCO signoff) and `-S` (GPG signature) flags are present.
-
-The check handles commit commands in chained invocations:
-
-```bash
-# All of these are intercepted correctly:
-git commit -s -S -m "message"
-make build && git commit -s -S -m "message"
-git add . ; git commit -s -S -m "message"
-```
-
-If either flag is missing, the hook blocks the command and tells Claude exactly what to add:
-
-```
-Blocked: All commits must be signed. Add -s (signoff) and -S (GPG signature) flags.
-Use: git commit -s -S -m "message"
-```
-
-### prevent-push-workbench.sh
-
-**Event:** `PreToolUse` / `Bash`
-
-Blocks any attempt to push the `agents-workbench` branch to a remote. The hook handles two cases:
-
-1. **Explicit branch name** — catches `git push origin agents-workbench` and similar.
-2. **Implicit push while on the branch** — catches bare `git push`, `git push origin`, and `git push ... HEAD` when the current branch is `agents-workbench`.
-
-Error output when blocked by explicit branch name:
-
-```
-BLOCKED: agents-workbench is a local-only branch and must NEVER be pushed to any remote.
-This branch is the local coordination hub. Only feature branches from worktrees should be pushed.
-```
-
-Error output when blocked by implicit push while on the branch:
-
-```
-BLOCKED: You are on agents-workbench. This branch must NEVER be pushed.
-Switch to a worktree to push feature branches:
-  cd .worktrees/<name> && git push -u origin <branch>
-```
-
-### enforce-worktree.sh
-
-**Event:** `PreToolUse` / `Write` and `Edit`
-
-When the current branch is `agents-workbench`, this hook blocks writes to source code files. Only agent coordination files are writable on this branch:
-
-| Allowed path | Purpose |
-|-------------|---------|
-| `AGENTS.md` | Top-level agent coordination document |
-| `.agents/*` | Agent plans, task definitions |
-| `.worktrees/*` | Worktree-scoped files |
-| `docs/plans/*` | Planning documents |
-| `CLAUDE.md` | Engineering standards |
-| `.cursor/rules/*`, `.cursor/AGENTS.md` | Cursor IDE configuration |
-| `.gitignore`, `.cursorrules`, `.claudeignore` | Ignore files |
-
-On any other branch (including worktrees), all writes are permitted. The hook does nothing when not in a git repository.
-
-When blocked, the error message includes the exact commands needed to create a worktree:
-
-```
-BLOCKED: Source code is READ-ONLY on agents-workbench.
-File: src/mypackage/handler.go
-
-This branch is the coordination hub. Implementation happens in worktrees.
-Create a worktree (ALWAYS from remote ref, never local):
-  git fetch upstream 2>/dev/null && BASE="upstream/main" || { git fetch origin && BASE="origin/main"; }
-  git worktree add .worktrees/<name> -b <branch-name> "$BASE"
-
-Allowed files on agents-workbench:
-  AGENTS.md, .agents/*, .worktrees/*, docs/plans/*, CLAUDE.md, .cursor/rules/*, .gitignore
-```
-
-### tdd-guard.sh
-
-**Event:** `PreToolUse` / `Write` and `Edit`
-
-Enforces the TDD Red-before-Green constraint. When Claude attempts to write or edit an implementation file, this hook checks whether the TDD cycle is active. If not, the write is blocked.
-
-**Always allowed (no check):**
-
-- Test files: `*_test.go`, `*_test.*`, `*.test.*`, `*.spec.*`, `test_*.py`, files under `tests/`, `test/`, `__tests__/`
-- Configuration and documentation: `.json`, `.yaml`, `.md`, `.toml`, `.cfg`, `.sh`, `Makefile`, `Dockerfile`, `.proto`, `.tf`, and many others
-- Coordination files: `CLAUDE.md`, `AGENTS.md`, `.agents/*`, `docs/*`
-
-**For implementation files, two checks run in order:**
-
-1. **Active TDD cycle check** — If any test file has been modified (staged or unstaged) in the current git session, the TDD cycle is considered active and the write is allowed.
-2. **Test file existence check** — If no test file has been modified, the hook looks for a corresponding test file on disk at standard locations (`<name>_test.<ext>`, `<name>.test.<ext>`, `tests/<name>_test.<ext>`, etc.). If found, the write is allowed (the tests exist, even if not recently modified). If no test file exists at all, the write is blocked.
-
-The hook also allows writes during git merge, cherry-pick, revert, and rebase operations, since those involve integration work rather than new implementation.
-
-**Escape hatch** for hotfixes and generated code:
-
-```bash
-SKIP_TDD_GUARD=1 # set in environment before the write
-```
-
-When blocked:
-
-```
-TDD GUARD: No test file found for implementation file.
-File: src/mypackage/handler.go
-
-Write the failing test FIRST (Red phase), then implement.
-Expected test file locations:
-  src/mypackage/handler_test.go
-  src/mypackage/handler.test.go
-  src/mypackage/tests/handler_test.go
-```
-
-### validate-year.sh
-
-**Event:** `PreToolUse` / `Write` (new files only)
-
-A second line of defense against stale copyright years, operating at write time. Where `inject-date.sh` provides a proactive rule in context, `validate-year.sh` is a reactive check that inspects the content of a file before it is created.
-
-The hook only runs on **new files** — if the file path already exists on disk, the hook exits immediately. Existing files may legitimately have older years in their copyright history.
-
-For new files, the hook scans content for copyright indicator lines matching:
-
-- `Copyright YYYY`
-- `SPDX-FileCopyrightText: YYYY`
-- `(c) YYYY` / `(C) YYYY` / `© YYYY`
-
-If a matched line contains a four-digit year that is not the current year, the write is blocked. Year ranges are valid as long as the current year appears somewhere in the range (e.g., `2020-2026` passes when the current year is 2026).
-
-Example error:
-
-```
-BLOCKED: New file has copyright/license header with year <STALE_YEAR> instead of 2026.
-File: src/mypackage/handler.go
-
-Fix: Replace <STALE_YEAR> with 2026 (or use a range ending in 2026, e.g., <STALE_YEAR>-2026).
-```
+Per-hook behavior for the hooks that remain is documented in `.claude/hooks/README.md` and in each hook's header comment.
 
 ---
 

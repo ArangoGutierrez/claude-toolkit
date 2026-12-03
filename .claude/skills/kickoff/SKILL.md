@@ -4,8 +4,7 @@ user-invocable: true
 description: >
   Turn a rough task opener into a scoped prompt, routed skills, and a
   verification checklist via a cheap tool-calling LLM that inspects the repo, then
-  set the session goal and enter brainstorming — one command that hides /goal
-  and brainstorming. Triggered by /kickoff <rough idea>. Fail-open: if no
+  set the session goal, then act (T1/T2) or brainstorm (T3/T4). Triggered by /kickoff <rough idea>. Fail-open: if no
   model is reachable or the engine is unavailable, the raw idea proceeds
   untouched.
 argument-hint: <rough idea>
@@ -13,6 +12,7 @@ tools:
   - Bash
   - Skill
   - Read
+disable-model-invocation: true
 ---
 
 # kickoff — agentic LLM front door
@@ -79,8 +79,10 @@ Run when the user types `/kickoff <rough idea>`.
 4. **Enter the right path** (first obey what the declared tier forbids: a
    T1 or T2 tier bars the census agent and the panel outright, and T1 also
    bars briefs, builders and critics):
-   - **Execution = solo** (or passthrough) → invoke `superpowers:brainstorming`,
-     seeded with the scoped prompt.
+   - **T1 or T2** → no brainstorming: act on the scoped prompt directly and
+     run its acceptance checks.
+   - **Execution = solo** (or passthrough) at T3/T4 → invoke
+     `superpowers:brainstorming`, seeded with the scoped prompt.
    - **Execution = orchestrate** → if the Kickoff block contains a
      **Dispatch plan:** section, seed from it instead of decomposing from
      scratch: brainstorm only the deltas (task boundaries the engine got wrong,

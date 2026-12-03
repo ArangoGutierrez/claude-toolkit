@@ -1,3 +1,13 @@
+---
+paths:
+  - "**/*.go"
+  - "**/go.mod"
+  - "**/Dockerfile*"
+  - "**/Containerfile*"
+  - "**/charts/**"
+  - "**/*.yaml"
+  - "**/.github/workflows/**"
+---
 # Security Standards
 
 ## Secrets

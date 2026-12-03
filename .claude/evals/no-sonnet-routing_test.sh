@@ -3,7 +3,7 @@
 # The runner excludes *_test.sh, so this harness never runs as a real eval.
 #
 # A guard that stays green when its regression returns is theater
-# (rules/constitution.md). This harness therefore feeds the eval a fixture that
+# (rules/testing.md). This harness therefore feeds the eval a fixture that
 # CONTAINS the regression and demands a red verdict, in every form the eval
 # claims to catch: the 3 quote characters (single, double, backtick), a
 # capitalised alias, and a .mjs file beside the .js ones.

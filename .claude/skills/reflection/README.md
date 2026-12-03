@@ -4,7 +4,7 @@
 CLAUDE.md") runs one of three modes: **session analysis** mines bash-audit logs and
 git history for recurring errors, **mistake capture** turns "I keep doing X" into a
 tracked anti-pattern entry, and **rules curation** prunes
-`rules/learned-anti-patterns.md` and flags stale rules. Every write requires your
+`skills/anti-patterns/learned.md` and flags stale rules. Every write requires your
 explicit approval before it lands.
 
 ## When to use it
@@ -49,7 +49,7 @@ logs found" and falls back to `git log` alone. No other configuration is require
 
 ## Notes
 
-- Writes to `rules/learned-anti-patterns.md` are blocked outright while
+- Writes to `skills/anti-patterns/learned.md` are blocked outright while
   `audit/.anti-patterns.lock` exists (team-execute's QA agent is writing) — retry
   later rather than forcing it.
 - `reflection-staleness.sh` reminds you at session start if `/reflection` hasn't

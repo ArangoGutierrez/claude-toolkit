@@ -17,7 +17,7 @@ CURATED=(
   ".claude/remote-settings.json"
   ".claude/statusline.sh"
   ".claude/hooks/session-goal-init.sh"
-  ".claude/rules/learned-anti-patterns.md"
+  ".claude/skills/anti-patterns/learned.md"
   ".claude/skills/goal/SKILL.md"
   ".claude/skills/goal/goal.sh"
   ".claude/plugins/installed_plugins.json"

@@ -5,7 +5,7 @@
 # 0 requests per minute, so every dispatch that pins it returns HTTP 429. The
 # routing tables dropped that tier. No gate reads a model value, so a future
 # `model: 'sonnet'` passes every check and brings the outage back.
-# rules/constitution.md requires an executable check with such a fix.
+# rules/testing.md requires an executable check with such a fix.
 #
 # Contract (.claude/evals/README.md):
 #   exit 0 PASS / 1 FAIL / 2 SKIP

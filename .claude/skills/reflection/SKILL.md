@@ -9,6 +9,7 @@ tools:
   - Bash
   - Edit
   - Write
+disable-model-invocation: true
 ---
 
 # Reflection — Unified Learning Loop
@@ -27,7 +28,7 @@ Reads `audit/bash-commands-*.log` for patterns and recent `git log`.
 When user says "I keep making this mistake" or describes a recurring error:
 
 1. Prompt for: context, mistake, correction, severity (critical/warning/info), tags
-2. Check `rules/learned-anti-patterns.md` for duplicates
+2. Check `skills/anti-patterns/learned.md` for duplicates
 3. Duplicate → increment Count, update Since date
 4. New → append: `- **Pattern**: <desc> | **Fix**: <fix> | **Severity**: <level> | **Tags**: <tags> | **Count**: 1 | **Since**: YYYY-MM-DD`
 5. Check `audit/.anti-patterns.lock` before writing
@@ -60,13 +61,13 @@ Propose only. After user approval, create the artifact and append
 `| **Promoted**: <artifact>` to the anti-pattern entry.
 
 ### Scoping
-- Project-specific pattern → repo `.claude/rules/learned-anti-patterns.md`.
-- Universal pattern → global `~/.claude/rules/learned-anti-patterns.md`.
+- Project-specific pattern → repo `.claude/skills/anti-patterns/learned.md`.
+- Universal pattern → global `~/.claude/skills/anti-patterns/learned.md`.
 - On duplicate pattern text, project overrides global (dedup is by pattern text,
   not ID). Global edits reach `~/.claude` via `scripts/deploy.sh` (repo root).
 
 ## Write Safety
-Before writing to `rules/learned-anti-patterns.md`:
+Before writing to `skills/anti-patterns/learned.md`:
 - If `audit/.anti-patterns.lock` exists → blocked (team-execute QA is writing)
 
 ## All changes require user approval before writing.

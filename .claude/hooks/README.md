@@ -19,6 +19,7 @@ same `settings.json` works on any machine.
 | `budget-governor.sh` | `Stop` | no, opt-in |
 | `done-hook.sh` | `Stop` | no, opt-in |
 | `validate-recommendation.sh` | `PreToolUse` (`AskUserQuestion`) | no, opt-in |
+| `panel-advice-surface.sh` | `PostToolUse` (`AskUserQuestion`) | no, opt-in |
 
 The hook set is deliberately small: native Claude Code settings come first, and
 a hook exists only for a check no setting can express. Jobs that earlier hooks

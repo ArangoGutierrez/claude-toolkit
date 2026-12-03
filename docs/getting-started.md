@@ -112,7 +112,7 @@ What this does:
 - Rsyncs `.cursor/` from the repo into `~/.cursor/`
 - Creates a timestamped backup of any existing files at `~/.config/dotfiles-backup/` before overwriting them (for example: `~/.config/dotfiles-backup/dotfiles-backup-20260220-143000.tar.gz`)
 
-The script is safe to re-run. Each run creates a fresh backup before making changes, so you can always roll back.
+The script is safe to re-run. Each run creates a fresh backup before making changes and keeps the 10 newest (`DOTFILES_BACKUP_KEEP` changes the count), so you can roll back to any of them.
 
 For a full explanation of `deploy.sh`, `capture.sh`, and `diff.sh`, see [Deployment Scripts](deployment.md).
 
@@ -307,7 +307,7 @@ ls ~/.config/dotfiles-backup/
 Each entry is a timestamped `.tar.gz` archive. Extract the one you need:
 
 ```bash
-tar -xzf ~/.config/dotfiles-backup/claude-<timestamp>.tar.gz -C /tmp/restore/
+tar -xzf ~/.config/dotfiles-backup/dotfiles-backup-<timestamp>.tar.gz -C /tmp/restore/
 ```
 
 Then copy the files you need back into place.

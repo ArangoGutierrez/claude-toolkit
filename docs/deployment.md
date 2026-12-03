@@ -60,8 +60,16 @@ Verification only runs on a real deploy, not during `--dry-run`.
 ### Backup behaviour
 
 The backup is created at `~/.config/dotfiles-backup/dotfiles-backup-<YYYYMMDD-HHMMSS>.tar.gz`
-and captures exactly the directories that will be overwritten (`.claude/`, `.cursor/`, or both
+and captures the directories that will be overwritten (`.claude/`, `.cursor/`, or both
 depending on scope flags). Pass `--force` to skip the backup step.
+
+The backup holds config only. `BACKUP_EXCLUDES` in `scripts/deploy.sh` leaves out
+session transcripts (`projects/`), virtualenvs, caches, shell snapshots, file history,
+and Cursor's installed extensions, MCP server packages and `ai-tracking` data.
+
+After writing a backup, the deploy keeps the 10 newest `dotfiles-backup-*.tar.gz` files
+and deletes older ones. Set `DOTFILES_BACKUP_KEEP` to change the count, or to `0` to keep
+every backup. `--dry-run` lists the backups it would delete and deletes none.
 
 ### Flags
 

@@ -9,7 +9,7 @@ user-invocable: true
 
 ## Branches
 
-- `agents-workbench` — local-only coordination hub; do not push it (`prevent-push-workbench.sh` enforces). Source code is read-only on this branch.
+- `agents-workbench`: local-only coordination hub; never push it. Source code is read-only on this branch.
 - Feature branches — created in `.worktrees/` from the remote default branch
 
 ## Worktree Creation (critical)
@@ -30,8 +30,10 @@ git worktree add .worktrees/<name> -b <branch> "$BASE"
 4. **Push** feature branch, create PR
 5. **Cleanup** after merge: `git worktree remove .worktrees/<name>`
 
-## Enforcement
+## Rules
 
-- `enforce-worktree.sh` hook blocks source code writes on agents-workbench
+No hook enforces these; follow them by hand.
+
+- Write source code only in a worktree, never on agents-workbench
 - Allowed files on agents-workbench: AGENTS.md, .agents/*, .worktrees/*, docs/plans/*, CLAUDE.md, .cursor/rules/*, .gitignore
-- `prevent-push-workbench.sh` hook blocks pushing agents-workbench to any remote
+- Never push agents-workbench to any remote

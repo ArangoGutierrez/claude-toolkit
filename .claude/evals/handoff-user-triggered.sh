@@ -4,8 +4,8 @@
 #
 # Failure→Eval: 2026-08-17. An orchestrator session repeatedly stopped mid-goal
 # at ~40% context to propose a handoff during explicitly-requested autonomous
-# runs. The cause was not a hook — context-watch.sh fires at 90% and is advisory
-# — but prose. The skill's front-matter description said "Use when context
+# runs. The cause was not a hook (the context advisory then fired only at 90%)
+# but prose. The skill's front-matter description said "Use when context
 # window approaches limit" (unquantified, and a skill description sits in the
 # model's context permanently), and its "When to use" list ended with "After
 # completing a significant chunk of work", which every finished task satisfies.

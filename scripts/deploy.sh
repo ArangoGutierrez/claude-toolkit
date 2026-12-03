@@ -41,6 +41,35 @@ CLAUDE_EXCLUDES=(
   .pytest_cache/
 )
 
+# Backup scope is config only. Runtime data that regenerates (venvs, caches,
+# shell snapshots, file history) and session transcripts (projects/, the
+# largest part of ~/.claude) stay out of the pre-deploy tarball. Bare names
+# match at any depth in both archive roots (.claude and .cursor).
+BACKUP_EXCLUDES=(
+  panel/.venv
+  .pytest_cache
+  __pycache__
+  cache
+  shell-snapshots
+  paste-cache
+  file-history
+  projects
+  # IDE lock and socket state; a sandboxed reader is denied it, which made tar
+  # abort the whole backup.
+  ide
+  # Cursor's installed extensions and MCP server packages, and its local
+  # ai-tracking database: Cursor reinstalls or regenerates them, so they are
+  # not config. About 0.8 GB uncompressed on 2026-12-03, most of each backup.
+  .cursor/extensions
+  .cursor/mcp-servers
+  .cursor/ai-tracking
+)
+
+# Keep the newest BACKUP_KEEP backup tarballs; older ones are deleted once a new
+# one is written. Before this every deploy added 30 MB to 1.3 GB and nothing
+# removed them (7.6 GB on 2026-12-03). DOTFILES_BACKUP_KEEP overrides; 0 keeps all.
+BACKUP_KEEP="${DOTFILES_BACKUP_KEEP:-10}"
+
 CURSOR_EXCLUDES=(
   .git/
   .DS_Store
@@ -238,13 +267,47 @@ do_backup() {
     return
   fi
 
+  local tar_exclude_args=()
+  for pattern in "${BACKUP_EXCLUDES[@]}"; do
+    tar_exclude_args+=(--exclude "$pattern")
+  done
+
   echo ">> Backing up to $tarball"
   if $DRY_RUN; then
-    echo "   [dry-run] Would create tarball of: ${tar_args[*]}"
+    echo "   [dry-run] Would create tarball of: ${tar_args[*]} (excluding: ${BACKUP_EXCLUDES[*]})"
   else
-    (cd "$HOME" && /usr/bin/tar czf "$tarball" "${tar_args[@]}")
+    (cd "$HOME" && /usr/bin/tar czf "$tarball" "${tar_exclude_args[@]}" "${tar_args[@]}")
     echo "   Backup created: $tarball"
   fi
+  prune_backups "$backup_dir"
+}
+
+# Delete all but the newest BACKUP_KEEP dotfiles-backup-<stamp>.tar.gz in <dir>.
+# The timestamped names sort by time, and only that exact name shape is
+# touched. In dry-run the backup it would have written counts as a kept one.
+prune_backups() {
+  local dir="$1" keep="$BACKUP_KEEP" f
+  if ! [[ "$keep" =~ ^[0-9]+$ ]]; then
+    echo "   DOTFILES_BACKUP_KEEP='$keep' is not a number; no backups pruned" >&2
+    return 0
+  fi
+  [[ "$keep" -eq 0 ]] && return 0
+  $DRY_RUN && keep=$((keep - 1))
+  local all=()
+  for f in "$dir"/dotfiles-backup-*.tar.gz; do
+    f="${f##*/}"
+    [[ "$f" =~ ^dotfiles-backup-[0-9]{8}-[0-9]{6}\.tar\.gz$ ]] && all+=("$f")
+  done
+  local drop=$(( ${#all[@]} - keep ))
+  [[ $drop -gt 0 ]] || return 0
+  for f in "${all[@]:0:$drop}"; do
+    if $DRY_RUN; then
+      echo "   [dry-run] Would prune $f"
+    else
+      /bin/rm -f -- "$dir/$f"
+      echo "   Pruned old backup: $f"
+    fi
+  done
 }
 
 # --- Deploy ---

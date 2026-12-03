@@ -167,5 +167,69 @@ check_absent "L: empty manifest reports no deletions" "declared deletion" "$TMP/
 check_has    "L: empty manifest leaves the tracked count alone" "overlay: excluding 2 overlay-owned paths" "$TMP/l.out"
 check_has    "L: empty manifest still deploys other files" "generic-only.md" "$TMP/l.out"
 
+# ── Case BK: the backup skips runtime data and keeps only the newest N ──
+# A real deploy (no --dry-run, no --force) against a fixture HOME. Without the
+# excludes, transcripts, the panel venv and Cursor's installs made every
+# backup 0.3 to 1.3 GB, and nothing deleted old ones (F-027, 2026-12-03).
+seed_home() { # <home>: config, the runtime dirs to skip, 5 old backups, 1 other file
+  local h="$1" i
+  mkdir -p "$h/.claude/skills/s" "$h/.claude/projects/p" "$h/.claude/panel/.venv/lib" \
+           "$h/.cursor/extensions/e" "$h/.cursor/mcp-servers/m" "$h/.cursor/ai-tracking" \
+           "$h/.config/dotfiles-backup"
+  echo keep > "$h/.claude/skills/s/SKILL.md"
+  echo t    > "$h/.claude/projects/p/t.jsonl"
+  echo v    > "$h/.claude/panel/.venv/lib/x.py"
+  echo '{}' > "$h/.cursor/mcp.json"
+  echo e    > "$h/.cursor/extensions/e/x"
+  echo m    > "$h/.cursor/mcp-servers/m/x"
+  echo a    > "$h/.cursor/ai-tracking/db"
+  for i in 01 02 03 04 05; do : > "$h/.config/dotfiles-backup/dotfiles-backup-202601${i}-000000.tar.gz"; done
+  : > "$h/.config/dotfiles-backup/git-hooks-pre-push.20261013"
+}
+backups() { (cd "$1/.config/dotfiles-backup" && ls -1 | grep -E '^dotfiles-backup-[0-9]{8}-[0-9]{6}\.tar\.gz$' | sort); }
+newest_listing() { /usr/bin/tar tzf "$1/.config/dotfiles-backup/$(backups "$1" | tail -1)" > "$2"; }
+check_eq() { # <desc> <expected> <actual>
+  if [ "$2" = "$3" ]; then pass=$((pass+1)); echo "PASS: $1"; else fail=$((fail+1)); echo "FAIL: $1 (expected '$2' got '$3')"; fi
+}
+check_lacks() { # <desc> <fixed-string> <file>
+  if grep -qF "$2" "$3"; then fail=$((fail+1)); echo "FAIL: $1 (present: $2)"; else pass=$((pass+1)); echo "PASS: $1"; fi
+}
+
+make_fixture bk1
+seed_home "$TMP/bk1/home"
+rc=0; HOME="$TMP/bk1/home" DOTFILES_BACKUP_KEEP=3 bash "$TMP/bk1/repo/scripts/deploy.sh" --claude-only > "$TMP/bk1.out" 2>&1 || rc=$?
+check_rc    "BK: claude deploy with backup exits 0" 0 "$rc"
+check_eq    "BK: keeps the 3 newest backups" 3 "$(backups "$TMP/bk1/home" | wc -l | tr -d ' ')"
+check_eq    "BK: deletes the 3 oldest" "dotfiles-backup-20260104-000000.tar.gz dotfiles-backup-20260105-000000.tar.gz" "$(backups "$TMP/bk1/home" | head -2 | tr '\n' ' ' | sed 's/ $//')"
+check_eq    "BK: leaves other files in the backup dir" yes "$([ -e "$TMP/bk1/home/.config/dotfiles-backup/git-hooks-pre-push.20261013" ] && echo yes || echo no)"
+newest_listing "$TMP/bk1/home" "$TMP/bk1.tar"
+check_has   "BK: backup holds config" ".claude/skills/s/SKILL.md" "$TMP/bk1.tar"
+check_lacks "BK: backup skips transcripts" ".claude/projects" "$TMP/bk1.tar"
+check_lacks "BK: backup skips the panel venv" ".claude/panel/.venv" "$TMP/bk1.tar"
+
+make_fixture bk2
+seed_home "$TMP/bk2/home"
+rc=0; HOME="$TMP/bk2/home" DOTFILES_BACKUP_KEEP=3 bash "$TMP/bk2/repo/scripts/deploy.sh" --cursor-only > "$TMP/bk2.out" 2>&1 || rc=$?
+check_rc    "BK: cursor deploy with backup exits 0" 0 "$rc"
+newest_listing "$TMP/bk2/home" "$TMP/bk2.tar"
+check_has   "BK: backup holds Cursor config" ".cursor/mcp.json" "$TMP/bk2.tar"
+check_lacks "BK: backup skips Cursor extensions" ".cursor/extensions" "$TMP/bk2.tar"
+check_lacks "BK: backup skips Cursor MCP server installs" ".cursor/mcp-servers" "$TMP/bk2.tar"
+check_lacks "BK: backup skips Cursor ai-tracking" ".cursor/ai-tracking" "$TMP/bk2.tar"
+
+make_fixture bk3
+seed_home "$TMP/bk3/home"
+rc=0; HOME="$TMP/bk3/home" DOTFILES_BACKUP_KEEP=3 bash "$TMP/bk3/repo/scripts/deploy.sh" --claude-only --dry-run > "$TMP/bk3.out" 2>&1 || rc=$?
+check_rc  "BK: dry-run exits 0" 0 "$rc"
+check_eq  "BK: dry-run deletes nothing" 5 "$(backups "$TMP/bk3/home" | wc -l | tr -d ' ')"
+check_has "BK: dry-run names what it would prune" "Would prune dotfiles-backup-20260103-000000.tar.gz" "$TMP/bk3.out"
+check_lacks "BK: dry-run counts the backup it would write" "Would prune dotfiles-backup-20260104-000000.tar.gz" "$TMP/bk3.out"
+
+make_fixture bk4
+seed_home "$TMP/bk4/home"
+rc=0; HOME="$TMP/bk4/home" DOTFILES_BACKUP_KEEP=0 bash "$TMP/bk4/repo/scripts/deploy.sh" --claude-only > "$TMP/bk4.out" 2>&1 || rc=$?
+check_rc "BK: keep=0 exits 0" 0 "$rc"
+check_eq "BK: keep=0 deletes nothing" 6 "$(backups "$TMP/bk4/home" | wc -l | tr -d ' ')"
+
 echo "==== Results: $pass passed, $fail failed ===="
 [ "$fail" -eq 0 ]

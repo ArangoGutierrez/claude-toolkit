@@ -3,12 +3,15 @@
 ## What
 
 The validate-recommendation panel reviews every `AskUserQuestion` whose option
-labels carry `(Recommended)`. A `PreToolUse` hook fires the panel skill, which
-dispatches N configured panelists and produces one verdict: **HOLD**
-(auto-proceed with the recommended option), **DISSENT** (re-ask the question,
-augmented with panelist reasoning), or **ERROR** (re-ask the original
-question — a panelist failed to respond usefully). The panel's behavior is
-entirely driven by one file, `config.yml`.
+labels carry `(Recommended)`. While the user is away, a `PreToolUse` hook
+fires the panel skill, which dispatches N configured panelists and produces
+one verdict: **HOLD**, **SOFT-DISSENT**, **HARD-DISSENT** or **ERROR** (a
+panelist failed to respond usefully). The verdict and the question's stakes
+pick the action: only a `[reversible]` fork the panel holds (or soft-dissents
+on, with the objection noted) proceeds without the user; every other fork
+is re-asked with the panel's review. While the user is present the question
+goes straight to them and the panel runs as background advice. The panel's
+composition is entirely driven by one file, `config.yml`.
 
 At the wire level an unblinded panelist emits HOLD or OVERTURN (see the worked
 example) and a blinded one emits a CHOICE, which the aggregator maps onto the
@@ -72,8 +75,13 @@ in-process as a spawned agent.
   `VERDICT: HOLD|OVERTURN`. `panel lint-config` cross-checks the two and exits
   non-zero on a mismatch, because the runtime failure is silent: a reply
   carrying no `VERDICT:` line is scored ERROR for that panelist on every
-  question. Blinding is supported on the `claude-subagent` backend only —
-  `blind: true` on a `nat-*` panelist is rejected at config load.
+  question. A blinded external seat (`nat-*` or `codex-cli`) takes role
+  `VOTER`, whose persona asks for `CHOICE:`; a `jev-systemone` seat must be
+  blinded.
+- **The background advisor runs external seats only.** While the user is
+  present, `panel advise` runs every seat except `claude-subagent` ones,
+  which need a session to spawn them and count as missing there. With the
+  template's two subagents, that advice rests on the `DA` alone.
 - **Cost note for `claude-subagent` panelists.** A `claude-subagent` panelist
   is a full agent dispatch (its own context window, tool calls, reasoning
   turns), not a single completion request. The template enables two of them,

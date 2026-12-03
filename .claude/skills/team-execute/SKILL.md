@@ -143,7 +143,7 @@ Workers follow TDD (Red → Green → Refactor). Discipline is skill-driven (the
    - Address: real bugs, security → Worker must fix
    - Ignore: false positives → document reason
    - Discuss: needs user input → escalate to Lead
-   - **Panel hook-point (A/B):** when a "Discuss" item is a genuine design fork (architecture, security posture, API shape, irreversible/outward-facing — never trivial reversible choices), the PE/Lead surfaces it as an `AskUserQuestion` with one `(Recommended)` option (reasoning in the descriptions). If you run a recommendation-review panel, handle its verdict: HOLD → Lead proceeds with the recommended option; DISSENT → queue the augmented question for the user; ERROR → re-ask original. Workers never emit panel questions — they escalate to the PE.
+   - **Panel hook-point (A/B):** when a "Discuss" item is a genuine design fork (architecture, security posture, API shape, irreversible/outward-facing; never trivial reversible choices), the PE/Lead surfaces it as an `AskUserQuestion` with one `(Recommended)` option (reasoning in the descriptions). If you run a recommendation-review panel, act on the directive's `action`: `proceed` or `proceed_noted` → Lead proceeds with the recommended option (a noted objection goes in the final summary); `ask_with_review` → queue the augmented question for the user; `ask` → re-ask original. Start the question with `[reversible]` only when undoing is cheap and nothing leaves the machine; any other fork goes to the user. Workers never emit panel questions; they escalate to the PE.
 
 4. **Worker addresses feedback**, pushes fixes
 

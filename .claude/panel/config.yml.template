@@ -4,8 +4,11 @@ version: 1
 # The panel reviews every AskUserQuestion carrying a "(Recommended)" option.
 #
 # Backends: nat-openai (ANY OpenAI-compatible endpoint: OpenRouter, vLLM,
-# llama.cpp, NIM, ...), nat-anthropic, nat-nim, claude-subagent.
-# nat-openai env: OPENAI_BASE_URL + OPENAI_API_KEY.
+# llama.cpp, NIM, ...), nat-anthropic, nat-nim, claude-subagent, plus the
+# external voters codex-cli (the `codex` CLI, read-only) and jev-systemone
+# (a Jev-protocol decision model at $CLAUDE_PANEL_VETO_ENDPOINT; blind only).
+# nat-openai env: OPENAI_BASE_URL + OPENAI_API_KEY. Variables the background
+# advisor needs can live in ~/.claude/panel/env (chmod 600).
 #
 # PRIVACY: OpenRouter :free routes may log prompts for provider training;
 # use a paid route or a self-hosted endpoint for sensitive work.
@@ -40,6 +43,25 @@ panelists:
     backend: claude-subagent
     subagent_type: qa-engineer
 
+  # Optional external voters, blinded (role VOTER, personas/voter.md). With
+  # every enabled seat external, a question is one `panel run` call and the
+  # background advisor sees every seat. Keep the enabled count odd.
+  # - id: codex
+  #   role: VOTER
+  #   enabled: false
+  #   blind: true
+  #   backend: codex-cli
+  #   model: <codex model id>
+  #   reasoning_effort: low
+  #   timeout_seconds: 45
+  # - id: jev
+  #   role: VOTER
+  #   enabled: false
+  #   blind: true
+  #   backend: jev-systemone
+  #   model: <Jev-protocol model id>
+  #   timeout_seconds: 15
+
 severity:
   hard_threshold: majority
   rationale_gate:
@@ -47,6 +69,11 @@ severity:
 
 failure_mode:
   on_panelist_error: auto
+  # quorum: 2               # decide on at least this many valid votes
+
+# `panel run`: wall-clock budget for the whole external fan-out, in (0, 600].
+run:
+  budget_seconds: 60
 
 re_brainstorm:
   enabled: true
@@ -55,3 +82,17 @@ re_brainstorm:
 telemetry:
   jsonl: ~/.claude/panel/decisions.jsonl
   otel_endpoint: null
+
+# Blinded, non-voting check on HOLD auto-takes (see the skill README).
+# Leave base_url empty and set $CLAUDE_PANEL_VETO_ENDPOINT to keep a private
+# endpoint out of this file. shadow records what it would do; enforce can
+# turn a HOLD into a SOFT-DISSENT.
+veto:
+  enabled: false
+  mode: shadow
+  backend: systemone
+  base_url: ""
+  model: ""
+  timeout_seconds: 10
+  p_max: 0.2
+  margin: 0.3

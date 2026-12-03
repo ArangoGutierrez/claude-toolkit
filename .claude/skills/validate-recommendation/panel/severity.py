@@ -71,6 +71,19 @@ def decide(
     n_error = sum(1 for p in normalized if p.verdict == "ERROR")
     n_total = len(normalized)
 
+    quorum = config.failure_mode.quorum
+    if quorum is not None:
+        valid = [p for p in normalized if p.verdict != "ERROR"]
+        if len(valid) < quorum:
+            return _error_directive(
+                normalized,
+                f"panel below quorum ({len(valid)} of {n_total} valid votes, "
+                f"quorum {quorum})",
+            )
+        # Decide on the valid votes. The threshold below stays a majority of
+        # the ENABLED count, so a 1-1 split of two survivors is a soft dissent.
+        return _decide_votes(config, valid, n_total, cycle)
+
     if n_error > 0:
         mode = _resolve_failure_mode(config, n_total)
         if mode == "strict" or (n_total - 2 * n_error) < 1:
@@ -79,9 +92,14 @@ def decide(
                 _failure_summary(n_total, n_error, mode),
             )
         normalized = _degrade_keeping_odd(normalized)
+    return _decide_votes(config, normalized, len(normalized), cycle)
 
+
+def _decide_votes(
+    config: Config, normalized: list[ParsedVerdict], n: int, cycle: int | None,
+) -> Directive:
+    """Vote on error-free verdicts; `n` is the count the threshold is taken of."""
     overturns = [p for p in normalized if p.verdict == "OVERTURN"]
-    n = len(normalized)
     threshold = (
         math.ceil(n / 2)
         if config.severity.hard_threshold == "majority"
@@ -188,13 +206,16 @@ def _gate_passed(overturns: list[ParsedVerdict], patterns: list[str]) -> bool:
 # ---- directive builders ----
 
 def _hold_directive(panelists: list[ParsedVerdict]) -> Directive:
-    parts = []
-    for p in panelists:
-        first = _abbreviate_first_sentence(p.rationale)
-        parts.append(f"{p.role}: {strip_markdown(first)}.")
+    # Short and decisive: the count, the seat ids, one reason. The other
+    # rationales stay in the panelists rows.
+    ids = ", ".join(p.id for p in panelists)
+    reason = strip_markdown(_abbreviate_first_sentence(panelists[0].rationale)).rstrip(".")
+    summary = f"{len(panelists)} of {len(panelists)} hold ({ids})."
+    if reason:
+        summary += f" {reason}."
     return Directive(
         verdict="HOLD",
-        summary=" ".join(parts),
+        summary=summary,
         rationale_gate_passed=True,
         panelists=[_row(p) for p in panelists],
     )
@@ -248,27 +269,21 @@ def _row(p: ParsedVerdict) -> PanelistRow:
 
 
 def _panel_review_summary(panelists: list[ParsedVerdict]) -> str:
-    """Compose the dissent summary text.
+    """Compose the dissent summary: the hold count, then one clause per
+    dissenting or failed seat, named by seat id, first sentence only.
 
-    Note: the spec's example summaries name the recommended option in the
-    flagged text (e.g., 'DA flagged Option A → suggests Option B: ...').
-    This function does NOT currently interpolate the recommended_label
-    because decide() does not receive it (cycle is the only optional
-    arg). The current output reads 'DA flagged → suggests Option B: ...'
-    — grammatically incomplete but information-preserving. Re-threading
-    recommended_label through decide() to enable the antecedent is
-    deferred to a later phase.
+    Kept short on purpose: it is shown to the user verbatim as the panel's
+    review, and the full rationales stay in the directive's panelists rows.
     """
-    parts = []
+    holds = sum(1 for p in panelists if p.verdict == "HOLD")
+    parts = [f"{holds} of {len(panelists)} hold."]
     for p in panelists:
-        rat = strip_markdown(p.rationale or "")
+        rat = _abbreviate_first_sentence(strip_markdown(p.rationale or ""))
         if p.verdict == "OVERTURN":
             alt = strip_markdown(p.alternative or "n/a")
-            parts.append(f"{p.role} flagged → suggests {alt}: {rat}")
-        elif p.verdict == "HOLD":
-            parts.append(f"{p.role} held: {rat}")
-        else:  # ERROR
-            parts.append(f"{p.role} errored: {rat}")
+            parts.append(f"{p.id} \u2192 {alt}: {rat}")
+        elif p.verdict == "ERROR":
+            parts.append(f"{p.id} errored: {rat}")
     return "**Panel review:** " + " ".join(parts)
 
 

@@ -19,6 +19,11 @@ Record schema (v=1):
     verdict               : HOLD | SOFT-DISSENT | HARD-DISSENT | ERROR
     rationale_gate_passed : true | false | null
     panelists             : [{id, role, verdict}, ...]
+    veto                  : optional; present only when the veto is enabled.
+                            {status, mode} always; on status "ok" also model,
+                            p_recommended, p_best, best_is_recommended,
+                            would_veto, applied, latency_ms; on "error" an
+                            error_code. Option labels are not recorded.
 
 Panelist rationale/alternative text is intentionally NOT recorded — it
 is free-form and derived from question context; telemetry stays to

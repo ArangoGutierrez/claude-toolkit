@@ -1,4 +1,4 @@
-"""langchain-provider-backed panelist dispatch.
+"""Panelist dispatch: langchain providers, the codex CLI, and HTTP classifiers.
 
 Called per nat-* panelist via `python -m panel dispatch --panelist <id>
 --config <path> --persona <path> --prompt-file <path> --output <path>`.
@@ -10,14 +10,23 @@ Contract:
   backend, OVERTURN + ALTERNATIVE:n/a) become VERDICT: ERROR verdict files.
 - Verdict files are written with mode 0600 (umask 077).
 
-The single mockable seam is `_invoke_nat(panelist, system, user)`. Tests
-mock it entirely. Below it lies langchain (ChatNVIDIA / ChatAnthropic /
+The single mockable seam for nat-* seats is `_invoke_nat(panelist, system,
+user)`. Tests mock it entirely. codex-cli seats run `codex exec` as a real
+subprocess (tests substitute a fake binary via $CLAUDE_PANEL_CODEX_BIN), and
+http-classifier seats go through panel.veto.score, whose seam is
+_post_classifier.
+
+A blinded seat replies with CHOICE/RATIONALE and its verdict file carries
+those two lines; aggregate() maps the CHOICE onto HOLD/OVERTURN. Below it lies langchain (ChatNVIDIA / ChatAnthropic /
 ChatOpenAI) and below langchain, real HTTP. Tests never mock requests/
 httpx/nat.*/langchain.* directly (decoupled from upstream version bumps).
 """
 from __future__ import annotations
 import os
+import shutil
+import subprocess
 import sys
+import tempfile
 from pathlib import Path
 
 from tool.backends import invoke_llm
@@ -38,12 +47,82 @@ def _invoke_nat(panelist: Panelist, system: str, user: str) -> object:
     )
 
 
+CODEX_BIN_ENV = "CLAUDE_PANEL_CODEX_BIN"
+
+
+def _invoke_codex(panelist: Panelist, system: str, user: str) -> str:
+    """Run one `codex exec` turn and return its last message.
+
+    Read-only sandbox, ephemeral session, user config and exec-policy rules
+    ignored (no MCP servers, plugins or hooks load), working root an empty
+    throwaway directory. The prompt goes on stdin so it never shows in argv.
+    """
+    workdir = tempfile.mkdtemp(prefix="panel-codex-")
+    out = os.path.join(workdir, "last-message.txt")
+    argv = [
+        os.environ.get(CODEX_BIN_ENV) or "codex", "exec",
+        "--ephemeral", "--ignore-user-config", "--ignore-rules",
+        "--skip-git-repo-check", "-s", "read-only", "-C", workdir,
+        "-m", panelist.model,
+        "-c", f'model_reasoning_effort="{panelist.reasoning_effort}"',
+        "--color", "never", "-o", out, "-",
+    ]
+    try:
+        try:
+            proc = subprocess.run(
+                argv, input=f"{system}\n\n{user}", capture_output=True, text=True,
+                # Same process group as this dispatch: `panel run` kills the
+                # group at the deadline, and that must take codex with it.
+                timeout=panelist.timeout_seconds,
+            )
+        except subprocess.TimeoutExpired as e:
+            raise RuntimeError(
+                f"codex timed out after {panelist.timeout_seconds}s") from e
+        if proc.returncode != 0:
+            tail = (proc.stderr or "").strip().splitlines()
+            raise RuntimeError(
+                f"codex exited {proc.returncode}: {tail[-1] if tail else 'no stderr'}")
+        try:
+            return Path(out).read_text(encoding="utf-8")
+        except OSError as e:
+            raise RuntimeError("codex wrote no final message") from e
+    finally:
+        shutil.rmtree(workdir, ignore_errors=True)
+
+
+def _invoke_classifier(panelist: Panelist, question_file: Path, veto) -> str:
+    """Score the blinded options with an HTTP classifier; vote for the top one.
+
+    Reuses panel.veto.score, so the request is exactly what the veto sends:
+    the question and the marker-stripped options, never the recommendation
+    or the reasoning. The seat uses the veto block's endpoint and path (and
+    their env overrides) with its own model and timeout.
+    """
+    import json
+    from dataclasses import replace
+    from panel.veto import score
+
+    payload = json.loads(question_file.read_text(encoding="utf-8"))
+    options = [(str(o["label"]), str(o.get("description") or ""))
+               for o in payload["options"]]
+    seat = replace(veto, enabled=True, model=panelist.model,
+                   timeout_seconds=float(panelist.timeout_seconds))
+    signal = score(seat, str(payload["question"]), options)
+    if signal.get("status") != "ok":
+        raise RuntimeError(f"{signal.get('error_code')}: {signal.get('error')}")
+    ranked = sorted(signal["probabilities"].items(), key=lambda kv: kv[1], reverse=True)
+    (best, p_best), (second, p_second) = ranked[0], ranked[1]
+    return (f"CHOICE: {best}\n"
+            f"RATIONALE: P={p_best:.2f} for this option; runner-up {second} P={p_second:.2f}\n")
+
+
 def dispatch(
     panelist_id: str,
     config_path: str | Path,
     persona_path: str | Path,
     prompt_file: str | Path,
     output: str | Path,
+    question_file: str | Path | None = None,
 ) -> int:
     """Run one panelist via its langchain backend and write a verdict file.
 
@@ -77,14 +156,36 @@ def dispatch(
         return 1
     user_prompt = prompt_path.read_text(encoding="utf-8")
 
+    question_path = None
+    if panelist.backend == "http-classifier":
+        question_path = Path(question_file).expanduser() if question_file else None
+        if question_path is None or not question_path.is_file():
+            print(f"dispatch: backend 'http-classifier' needs --question-file "
+                  f"(got {question_file!r})", file=sys.stderr)
+            return 1
+
     system = persona.system_prompt
     if persona.one_shot_example:
         system = system + "\n\n" + persona.one_shot_example
 
     try:
-        response = _invoke_nat(panelist, system, user_prompt)
-        text = _extract_content(response)
+        if panelist.backend == "codex-cli":
+            text = _invoke_codex(panelist, system, user_prompt)
+        elif panelist.backend == "http-classifier":
+            text = _invoke_classifier(panelist, question_path, cfg.veto)
+        else:
+            text = _extract_content(_invoke_nat(panelist, system, user_prompt))
         parsed = parse_verdict(text)
+        if panelist.blind:
+            if not parsed.choice.strip():
+                _write_verdict_file(output_path, _format_verdict(
+                    "ERROR", "panelist response missing CHOICE field", "n/a",
+                ))
+                return 0
+            _write_verdict_file(output_path, _format_choice(
+                parsed.choice, parsed.rationale,
+            ))
+            return 0
         if not parsed.verdict:
             _write_verdict_file(output_path, _format_verdict(
                 "ERROR",
@@ -130,6 +231,13 @@ def _format_verdict(verdict: str, rationale: str, alternative: str) -> str:
         f"VERDICT: {verdict}\n"
         f"RATIONALE: {rationale_one_line}\n"
         f"ALTERNATIVE: {alt_one_line}\n"
+    )
+
+
+def _format_choice(choice: str, rationale: str) -> str:
+    return (
+        f"CHOICE: {' '.join(choice.split())}\n"
+        f"RATIONALE: {' '.join(rationale.split())}\n"
     )
 
 

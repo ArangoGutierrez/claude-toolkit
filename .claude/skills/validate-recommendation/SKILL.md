@@ -11,11 +11,24 @@ Your job: dispatch an N-panelist review (where N comes from
 `~/.claude/panel/config.yml`), aggregate the verdicts into a JSON
 directive, and act on it.
 
-The panel composition is **configurable** and ships as three panelists:
-an adversarial DA, which is told which option was recommended, plus a
-blinded PE and QA, which are not. Any of them can be turned off, and new
-ones added, in `config.yml`. This skill is config-driven; it does NOT
-assume a fixed panel — always enumerate the enabled set from the config.
+The panel composition is **configurable**. The shipped template seats
+three: an adversarial DA, which is told which option was recommended, plus a
+blinded PE and QA Claude subagent, which are not. External seats (any
+backend but `claude-subagent`: `nat-*`, `codex-cli`, `http-classifier`) run
+through `panel run`, in parallel under one wall-clock budget. When every
+enabled seat is external, a question costs ONE Bash call. Any seat can be
+turned off, and new ones added, in `config.yml`. This skill is
+config-driven; it does NOT assume a fixed panel: always enumerate the
+enabled set from the config.
+
+This skill is the GATING path, used only while the user is away from the
+Mac. While they are present (and in `CLAUDE_PANEL=advise` mode) the hook
+never blocks: it lets the question through and starts `panel advise` in the
+background, and `panel-advice-surface.sh` hands its verdict to the session
+after the user answers. The advisor runs only the external seats; a
+`claude-subagent` seat needs a session to spawn it and counts as missing
+there. If such advice arrives, mention it in one line only when it dissents
+from the option the user chose.
 
 ## Inputs
 
@@ -95,23 +108,18 @@ and without it `panel` resolves to the `~/.claude/panel` config directory.)
 
 ### 2a. Resolve the panel profile
 
-The default panel is all three panelists: an adversarial DA plus a blinded
-PE and QA. There is no team auto-detect — the ensemble is the standard
-operating mode, because at N=1 the hard threshold is ceil(1/2) = 1, which
-makes SOFT-DISSENT unreachable and turns every single OVERTURN into a hard
-interrupt.
+Read `echo "${CLAUDE_PANEL_PROFILE:-}"` via Bash.
 
-One override, for cost control:
-
-- `CLAUDE_PANEL_PROFILE=solo` disables PE and QA for this dispatch, leaving
-  DA only. Read it via Bash: `echo "${CLAUDE_PANEL_PROFILE:-}"`. Use it when
-  the extra two Claude subagent spawns are not worth it.
-
-If solo is requested, write a resolved config with `pe` and `qa` set to
-`enabled: false` and use it as `$CONFIG_RESOLVED` for the REST of this run
-(both the section-2 enumeration AND the §4 aggregator — `panel aggregate`
-re-derives its panelist set from its `--config`, so it would otherwise
-silently disagree with what was dispatched).
+- **Unset (default):** use the stock `$CONFIG` unchanged and skip to step 3.
+- **`solo`:** disable the `pe` and `qa` Claude subagents for this dispatch,
+  for cost control: set them to `enabled: false` in the resolved config
+  below (`p["enabled"] = False`, and no quorum line).
+- **`deep`:** also enable the `pe` and `qa` Claude subagents (quorum 3)
+  for a fork that deserves minutes of review. Write a resolved config and use
+  it as `$CONFIG_RESOLVED` for the REST of this run (both the section-2
+  enumeration AND the aggregator: `panel run` and `panel aggregate` re-derive
+  their panelist set from `--config`, so they would otherwise silently
+  disagree with what was dispatched):
 
 ```bash
 CONFIG_RESOLVED="${TMPDIR:-/tmp}/panel-config-resolved-${CLAUDE_SESSION_ID:-$PPID}.yml"
@@ -120,15 +128,11 @@ import sys, yaml
 cfg = yaml.safe_load(open(sys.argv[1]))
 for p in cfg.get("panelists", []):
     if p.get("id") in ("pe", "qa"):
-        p["enabled"] = False
+        p["enabled"] = True
+cfg.setdefault("failure_mode", {})["quorum"] = 3
 yaml.safe_dump(cfg, open(sys.argv[2], "w"))
 PY
 ```
-
-Then re-run the section-2 enumeration against `$CONFIG_RESOLVED` (it now
-lists `da` only) and pass `$CONFIG_RESOLVED` to the §4 aggregator.
-
-Otherwise use the stock `$CONFIG` unchanged and skip to step 3.
 
 ### 3. Create the per-session workdir
 
@@ -145,6 +149,41 @@ panelist after fan-out completes.
 
 For EACH question in `tool_input.questions` that has an option labeled
 with `(Recommended)` AND NOT `(Recommended; Panel-flagged)`:
+
+### All-external panel: one `panel run` call
+
+Use this path when no enabled seat (in `${CONFIG_RESOLVED:-$CONFIG}`) has
+backend `claude-subagent`. Write the question payload JSON (same shape as in
+step 1 below: `question`, `options`, `recommended_label`, `reasoning`) to
+`$QPAYLOAD`, then run ONE Bash call. When a `codex-cli` seat is enabled, run
+it **with the sandbox disabled** (`dangerouslyDisableSandbox: true`):
+`codex exec` writes its own state under `~/.codex`, which the Bash sandbox
+denies, and fails with "Operation not permitted" inside it. Codex itself
+still runs in its own read-only sandbox.
+
+```bash
+QPAYLOAD="${TMPDIR:-/tmp}/panel-question-${CLAUDE_SESSION_ID:-$PPID}-q<N>.json"
+export CLAUDE_SESSION_ID="$(jq -r '.session_id' "${TMPDIR:-/tmp}/claude-panel-${CLAUDE_SESSION_ID:-$PPID}.json")" && \
+cd "${HOME}/.claude/skills/validate-recommendation" && \
+DIRECTIVE_JSON=$("${CLAUDE_PANEL_PYTHON:-python3.12}" -m panel run --aggregate \
+    --config "${CONFIG_RESOLVED:-$CONFIG}" \
+    --question-file "$QPAYLOAD" \
+    --workdir "${WORKDIR}/q<N>") ; echo "$DIRECTIVE_JSON"
+```
+
+`panel run` builds each seat's blinded prompt itself, runs every seat at
+once, kills any seat still running at its deadline (ERROR "timed out"), and
+prints the directive JSON on stdout; stderr carries one line per seat with
+its latency. With `failure_mode.quorum: 2`, two valid votes of three decide.
+Skip straight to step 5 (Parse the directive).
+
+### Mixed panel, steps 1-4
+
+The rest of this section applies when any enabled seat is a
+`claude-subagent` (the shipped template, or the `deep` profile): the
+external seats still go through `panel run` (without `--aggregate`, as one
+more call in the fan-out message), and the Claude subagent seats are
+dispatched beside it.
 
 ### 1. Build the per-panelist prompt files
 
@@ -198,7 +237,18 @@ single message so they run concurrently.**
 
 For EACH enabled panelist from the config enumeration above:
 
-- **If `backend` starts with `nat-` (e.g., `nat-nim`):** include a
+- **External seats (any backend but `claude-subagent`):** include ONE
+  `Bash` call (sandbox disabled when a `codex-cli` seat is enabled) that
+  runs `panel run` without `--aggregate`; it writes
+  `${WORKDIR}/<id>.verdict` for every external seat:
+
+  ```bash
+  cd "${HOME}/.claude/skills/validate-recommendation" && \
+      "${CLAUDE_PANEL_PYTHON:-python3.12}" -m panel run \
+      --config "${CONFIG_RESOLVED:-$CONFIG}" --question-file "$QPAYLOAD" --workdir "$WORKDIR"
+  ```
+
+  The single-seat form below remains valid for one `nat-*` seat: include a
   `Bash` tool call in your fan-out message. Export `CLAUDE_SESSION_ID`
   from the state file's `session_id` field in the SAME command —
   `panel/trace.py` reads it from the environment for verdict-line
@@ -242,6 +292,27 @@ For EACH enabled panelist from the config enumeration above:
   and the panelist's own prompt file. Never re-compose the prompt body by
   hand — for a blinded panelist that is the leak.
 
+- **The veto signal (always one more `Bash` call in the same message):**
+  the veto is not a panelist and never votes. `veto-score` exits 0 and
+  writes nothing when `veto.enabled` is false, so include the call
+  unconditionally:
+
+  ```bash
+  cd "${HOME}/.claude/skills/validate-recommendation" && \
+      "${CLAUDE_PANEL_PYTHON:-python3.12}" -m panel veto-score \
+      --config "${CONFIG_RESOLVED:-$CONFIG}" \
+      --question-file "${TMPDIR:-/tmp}/panel-question-${CLAUDE_SESSION_ID:-$PPID}-q<N>.json" \
+      --output "${WORKDIR}/veto-q<N>.signal"
+  ```
+
+  It reads only `question` and `options` from the payload and sends what a
+  blinded seat sees: the question and the marker-stripped options with their
+  descriptions, never which option was recommended. The per-question file
+  name keeps parallel questions from sharing one signal. Pass the same path
+  to `panel aggregate` in step 4. A failed call (endpoint down, HTTP 404, no
+  key, marker text it cannot strip) writes an error signal, and aggregate
+  leaves the verdict unchanged.
+
 All `Bash` + `Agent` calls go in ONE message. The framework executes
 them concurrently.
 
@@ -280,7 +351,9 @@ DIRECTIVE_JSON=$(export CLAUDE_SESSION_ID="$(jq -r '.session_id' "${TMPDIR:-/tmp
     "${CLAUDE_PANEL_PYTHON:-python3.12}" -m panel aggregate \
     --config "${CONFIG_RESOLVED:-$CONFIG}" \
     --verdicts-dir "$WORKDIR" \
-    --recommended-label "<recommended_label from state for THIS question>")
+    --recommended-label "<recommended_label from state for THIS question>" \
+    --veto-signal "${WORKDIR}/veto-q<N>.signal" \
+    --question-file "${TMPDIR:-/tmp}/panel-question-${CLAUDE_SESSION_ID:-$PPID}-q<N>.json")
 ```
 
 Capture stdout into `$DIRECTIVE_JSON`. It's a single-line JSON object.
@@ -294,6 +367,8 @@ VERDICT=$(jq -r '.verdict' <<< "$DIRECTIVE_JSON")
 SUMMARY=$(jq -r '.summary' <<< "$DIRECTIVE_JSON")
 ESCALATE=$(jq -r '.escalate_to_user // false' <<< "$DIRECTIVE_JSON")
 GATE=$(jq -r '.rationale_gate_passed' <<< "$DIRECTIVE_JSON")
+ACTION=$(jq -r '.action // empty' <<< "$DIRECTIVE_JSON")
+STAKES=$(jq -r '.stakes // empty' <<< "$DIRECTIVE_JSON")
 ```
 
 Values:
@@ -301,16 +376,22 @@ Values:
 - `SUMMARY` — one-line user-facing text, already sanitized
 - `ESCALATE` — `true` for HARD-DISSENT in Phase 3c, `false` otherwise
 - `GATE` — `true`/`false`/`null` per the rationale gate semantics
+- `ACTION` ∈ `{proceed, proceed_noted, ask_with_review, ask}`; empty only
+  from an older aggregator
+- `STAKES` ∈ `{reversible, high}`
 
 ## Acting on the directive
 
-Behavior matrix:
+Act on `ACTION`. The aggregator has already applied stakes and
+`CLAUDE_PANEL=advise`; do not second-guess it. A fork is high stakes unless
+its question starts with `[reversible]` and neither the question nor any
+option names push, merge, publish, post, send, delete, deploy, release or
+force (even inside an identifier). Other irreversible steps, such as
+dropping a table or a hard reset, are not detected, so a session tags a
+fork `[reversible]` only when undoing the choice later is cheap and nothing
+leaves the machine (see "Design forks" in `~/.claude/CLAUDE.md`).
 
-### `VERDICT == "HOLD"`
-
-Behavior depends on `${CLAUDE_PANEL:-on}`:
-
-**Default (`on`)** — auto-take mode:
+### `ACTION == "proceed"`
 
 The recommendation stands. Take the recommended option without asking
 the user. Print a brief message:
@@ -322,48 +403,42 @@ the user. Print a brief message:
 Then continue the work as if the user had picked the recommended
 option. The `AskUserQuestion` for this question is NEVER issued.
 
-**`advise`** — advisory mode (preserves user agency):
+### `ACTION == "proceed_noted"`
 
-Do NOT auto-take. Re-issue `AskUserQuestion` for this question with
-the panel's affirmative annotation appended. Augmented payload:
+A reversible fork with a soft dissent. Take the recommended option
+without asking the user, and print:
 
-- **Question text**: original question + two newlines +
-  `**Panel validated:** <SUMMARY>` (positive phrasing).
+> Panel: proceeding with `<recommended_label>` for "<question excerpt>";
+> objection noted.
+> <SUMMARY>
+
+Keep this line. The session's final summary must list every
+`proceed_noted` objection (question, option taken, objection) so the user
+can revisit it.
+
+### `ACTION == "ask_with_review"`
+
+Re-issue `AskUserQuestion` for this question with the panel's review
+attached. Augmented payload:
+
+- **Question text**: original question + two newlines + the annotation
+  for the verdict:
+  - `HOLD`: `**Panel validated:** <SUMMARY>`
+  - `SOFT-DISSENT`: `<SUMMARY>` verbatim (the `**Panel review:**` line)
+  - `HARD-DISSENT`: `Panel HARD-DISSENT: <SUMMARY>`
 - **Options**: identical, EXCEPT the recommended option's label has
   `(Recommended)` swapped for `(Recommended; Panel-flagged)`. The hook
   detects this marker and skips the panel on the re-ask.
 
-### `VERDICT == "SOFT-DISSENT"`
+A `SOFT-DISSENT` whose summary starts with `**Panel review:** Veto model`
+came from the veto in enforce mode. Handle it the same way.
 
-Re-issue `AskUserQuestion` for this question. Augmented payload:
-
-- **Question text**: original + two newlines + `<SUMMARY>` (the
-  `**Panel review:**` line). Use it verbatim.
-- **Options**: identical, EXCEPT the recommended option's label is
-  swapped to `(Recommended; Panel-flagged)`.
-
-### `VERDICT == "HARD-DISSENT"`
-
-In Phase 3c, HARD-DISSENT also escalates to the user (Phase 5 will add
-re-think cycles). Same payload as SOFT-DISSENT, but include severity
-in the augmented note:
-
-- **Question text**: original + two newlines + `Panel HARD-DISSENT:
-  <SUMMARY>` (severity-clear prefix).
-- **Options**: identical, EXCEPT marker swap to
-  `(Recommended; Panel-flagged)`.
-
-When Phase 5 lands, this branch will check `re_brainstorm` in the
-directive and emit a re-think markdown directive (no `AskUserQuestion`)
-when present. Until then, every HARD-DISSENT escalates the question to
-the user with full panel feedback.
-
-### `VERDICT == "ERROR"`
+### `ACTION == "ask"`
 
 Something went wrong (panelist backend down, malformed responses,
 missing files, aggregator parse error). For this question, re-issue
-the original `AskUserQuestion` unmodified — same options, same
-`(Recommended)` marker — BUT swap the marker to
+the original `AskUserQuestion` unmodified (same options, same
+`(Recommended)` marker) BUT swap the marker to
 `(Recommended; Panel-flagged)` for loop safety.
 
 Print a brief explanation:
@@ -371,9 +446,21 @@ Print a brief explanation:
 > Panel evaluation failed for "<question excerpt>" (see hook trace
 > for detail). Asking the question directly.
 
+### `ACTION` empty (older aggregator)
+
+Map the verdict instead: `HOLD` is `proceed` (`ask_with_review` when
+`CLAUDE_PANEL=advise`), `SOFT-DISSENT` and `HARD-DISSENT` are
+`ask_with_review`, and `ERROR` is `ask`.
+
+### Several questions in one call
+
+Each question has its own directive. Take the questions whose action is
+`proceed` or `proceed_noted`, and re-ask the rest together in one
+`AskUserQuestion`.
+
 ## Cleanup
 
-After processing ALL questions (HOLD + DISSENT + ERROR paths), remove
+After processing ALL questions (whatever their action), remove
 every file this run created — **one explicit path per `rm -f` argument,
 never a glob (`*`)**. Under zsh, an unmatched glob aborts the ENTIRE
 command line, not just that argument — so a single `rm -f a b* c` where
@@ -387,6 +474,10 @@ the NEXT, unrelated paneled question it saw.
 rm -rf "$WORKDIR"
 rm -f "$STATE_FILE"
 ```
+
+In the default profile `panel run` keeps its prompts inside
+`${WORKDIR}/q<N>`, so the only other file is each question payload
+(`rm -f` it per question index, as below).
 
 Then remove each question payload and each per-panelist prompt file you
 actually wrote, one `rm -f` per exact path — using the same 0-based
@@ -411,7 +502,7 @@ rm -f "${TMPDIR:-/tmp}/panel-prompt-${CLAUDE_SESSION_ID:-$PPID}-q0-qa.txt"
 # session where it is unset, and removes a path nothing ever wrote.
 ```
 
-If step 2a resolved a solo profile, `$CONFIG_RESOLVED` holds the exact
+If step 2a resolved a solo or deep profile, `$CONFIG_RESOLVED` holds the exact
 resolved-config path already — remove that path directly (it is a
 single concrete path, not a glob):
 
@@ -442,6 +533,7 @@ runs. `panel gc` will eventually reap stale workdirs (Phase 6).
 | `Agent` tool call errors / returns garbled output | Write verbatim to verdict file; aggregator coerces to ERROR for that panelist when its expected line is missing — `VERDICT:` unblinded, `CHOICE:` blinded. |
 | `panel aggregate` crashes (non-zero exit) | Fall back. Re-issue original with marker swap. |
 | `$WORKDIR` unwritable | Fall back. Print "Panel infrastructure unavailable". |
+| `panel veto-score` fails, or the veto endpoint is down / returns 404 | Error signal (or none). Aggregate records it in `decisions.jsonl` and leaves the verdict unchanged. The veto never blocks the panel. |
 | Missing API keys (e.g., `$PANEL_DA_API_KEY`) | `dispatch.py` writes ERROR verdict; aggregator emits ERROR directive (at N=1) or degrades (at N>=3 with graceful failure_mode). User-facing message ends up as re-ask original. |
 
 The whole panel is best-effort. The user-visible question ALWAYS
@@ -478,15 +570,16 @@ multi-question recommendations become common (they aren't currently).
 - Do NOT write API keys to any file.
 - Do NOT modify or summarize the Agent tool's response before writing
   it to the verdict file. Write verbatim; let the aggregator parse.
-- Do NOT modify the `AskUserQuestion` call beyond augmenting question
-  text (for dissents) or swapping the marker (for ERROR or fallback).
-- Do NOT re-invoke this skill after auto-taking a HOLD recommendation.
-  The work continues as if the user picked.
+- Do NOT modify the `AskUserQuestion` call beyond appending the panel's
+  annotation (`ask_with_review`), swapping the marker (`ask_with_review`,
+  `ask` or fallback), and dropping the questions already taken.
+- Do NOT re-invoke this skill after taking a recommendation on `proceed`
+  or `proceed_noted`. The work continues as if the user picked.
 - Do NOT introduce a panelist not in `config.yml`. New panelists ship
   via `config.yml` + a persona file under `personas/<role>.md` — never
   ad-hoc in this file.
 - Do NOT call `python3.12 -m panel ...` for JSON parsing. Use `jq`.
   Python invocation is reserved for `lint-config`, `build-prompt`,
-  `dispatch`, and `aggregate`.
+  `dispatch`, `run`, `veto-score`, and `aggregate`.
 - Do NOT bypass the hook re-entry guard by clearing the state file
   yourself. The guard exists to break loops on fallback paths.

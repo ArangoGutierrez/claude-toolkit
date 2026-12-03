@@ -58,3 +58,27 @@ def fixtures_dir() -> Path:
 def personas_dir() -> Path:
     """Path to the real personas/ directory shipped next to panel/."""
     return Path(__file__).resolve().parent.parent.parent / "personas"
+
+
+@pytest.fixture(autouse=True)
+def panel_env_file(tmp_path_factory, monkeypatch):
+    """Point the panel env-file loader at an absent file for every test.
+
+    `python -m panel` loads ~/.claude/panel/env into unset variables. Once
+    the operator has that file, tests expecting an unset endpoint would
+    silently pick up the real one (and subprocess tests copy os.environ).
+    A test that exercises the loader sets $CLAUDE_PANEL_ENV_FILE itself.
+    """
+    path = tmp_path_factory.mktemp("panel-env") / "absent.env"
+    monkeypatch.setenv("CLAUDE_PANEL_ENV_FILE", str(path))
+    return path
+
+
+@pytest.fixture(autouse=True)
+def no_operator_classifier_path(monkeypatch):
+    """Keep an operator's $CLAUDE_PANEL_VETO_PATH out of every test.
+
+    The path override is read at request time, so a value exported in the
+    operator's shell would silently change every URL the tests assert on.
+    """
+    monkeypatch.delenv("CLAUDE_PANEL_VETO_PATH", raising=False)

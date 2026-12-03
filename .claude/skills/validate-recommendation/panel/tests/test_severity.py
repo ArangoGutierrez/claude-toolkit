@@ -357,16 +357,16 @@ def test_cycle_at_cap_escalates():
 
 # ---- Summary text + sanitization ----
 
-def test_hold_summary_lists_each_panelist_with_abbreviation():
+def test_hold_summary_counts_seats_and_gives_one_reason():
+    """v2: short and decisive. The count and seat ids, then the first seat's
+    first sentence; the other rationales stay in the panelists rows."""
     cfg = _config(3)
     d = decide(cfg, [
         _v("HOLD", rationale="Option A is fine. Other notes follow.", id="p0"),
         _v("HOLD", rationale="Aligns with stated principles.", id="p1", role="PE"),
         _v("HOLD", rationale="Testable as written.", id="p2", role="QA"),
     ])
-    assert "DA:" in d.summary
-    assert "PE:" in d.summary
-    assert "QA:" in d.summary
+    assert d.summary == "3 of 3 hold (p0, p1, p2). Option A is fine."
 
 
 def test_dissent_summary_uses_panel_review_sentinel():

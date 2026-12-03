@@ -94,7 +94,7 @@ steps, and a first-session walkthrough.
 |-----------|-------|---------|
 | **CLAUDE.md** | 1 | Short always-on standards: approval before posting, signed commits, verify before claiming, design forks |
 | **settings.json** | 1 | Permissions, hook wiring, plugin config, environment |
-| **Hooks** | 8 | ai-tell-guard, bash-audit-log, budget-governor, done-hook, graphify-graph-hint, session-goal-init, test-quality-lint, validate-recommendation |
+| **Hooks** | 9 | ai-tell-guard, bash-audit-log, budget-governor, done-hook, graphify-graph-hint, panel-advice-surface, session-goal-init, test-quality-lint, validate-recommendation |
 | **Skills** | 16 | config-audit, eureka, go-review, goal, handoff, k8s-debug, kickoff, pr-review, pr-review-ingest, reflection, skill-eval, tdd-protocol, team-{plan,execute,shutdown}, worktree-guide — each ships a human-facing README; see the [Skills & Commands reference](docs/skills-and-commands.md) |
 | **Rules** | 7 | go/k8s/container conventions, security, shell-conventions, testing (path-scoped: each loads only when a matching file is read), graphify |
 | **Evals** | 1 | Failure→Eval framework (`.claude/evals/`) with a template and the `scripts/run-evals.sh` runner |

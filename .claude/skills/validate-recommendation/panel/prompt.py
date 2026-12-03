@@ -23,12 +23,15 @@ from __future__ import annotations
 import hashlib
 import re
 
-_MARKER_RE = re.compile(r"\s*\((?:Recommended(?:;\s*Panel-flagged)?)\)\s*$")
+# The hook routes a question on "(Recommended)" anywhere in a label, so the
+# marker is removed wherever it sits, in any case.
+_MARKER_RE = re.compile(
+    r"\s*\((?:Recommended(?:;\s*Panel-flagged)?)\)\s*", re.IGNORECASE)
 
 
 def strip_marker(label: str) -> str:
-    """Remove a trailing (Recommended) / (Recommended; Panel-flagged) marker."""
-    return _MARKER_RE.sub("", label).strip()
+    """Remove a (Recommended) / (Recommended; Panel-flagged) marker anywhere."""
+    return _MARKER_RE.sub(" ", label).strip()
 
 
 def _rotation_offset(question: str, n: int) -> int:
@@ -37,6 +40,19 @@ def _rotation_offset(question: str, n: int) -> int:
         return 0
     digest = hashlib.sha256(question.encode("utf-8")).hexdigest()
     return int(digest, 16) % n
+
+
+def blinded_options(
+    question: str, options: list[tuple[str, str]],
+) -> list[tuple[str, str]]:
+    """Marker-stripped options in the same rotated order a blinded seat sees.
+
+    Shared by build_prompt_body() and the veto request, so both blinded
+    readers get one ordering and one label form.
+    """
+    offset = _rotation_offset(question, len(options))
+    rotated = options[offset:] + options[:offset]
+    return [(strip_marker(label), desc) for label, desc in rotated]
 
 
 def build_prompt_body(
@@ -67,10 +83,8 @@ def build_prompt_body(
         lines.append(f"Assistant's stated reasoning: {reasoning}")
         return "\n".join(lines) + "\n"
 
-    offset = _rotation_offset(question, len(options))
-    rotated = options[offset:] + options[:offset]
-    for label, desc in rotated:
-        lines.append(f"  {strip_marker(label)} - {desc}")
+    for label, desc in blinded_options(question, options):
+        lines.append(f"  {label} - {desc}")
     lines.append("")
     lines.append(
         "Choose the single best option on its merits. Reply with exactly "

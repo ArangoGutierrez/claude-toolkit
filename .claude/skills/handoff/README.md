@@ -19,9 +19,9 @@ is skipped rather than the handoff blocking.
 - **Finishing a task, a milestone, or a PR.** Completing work is not a reason to
   stop; the next task is. An assistant that proposes a handoff because a chunk of
   work finished is interrupting you, not helping.
-- **Context usage on its own.** `context-watch.sh` emits an advisory at 90%, and
-  even that is a number to report, not a licence to stop. Below it, context is
-  not a topic.
+- **Context usage.** Claude Code compacts the conversation when it fills, so
+  context is a number to report when asked, not a licence to stop. It is not a
+  topic.
 - **Mid-task pauses.** Generating a handoff mid-task creates noise.
 
 During an explicitly-requested autonomous run, proposing an unrequested handoff is

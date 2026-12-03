@@ -1,7 +1,7 @@
 #!/bin/bash
 # done-hook.sh — Surface evidence against the captured session goal.
-# Hook: Stop  (peer with context-watch.sh)
-# Exit 0 always — coordinates with context-watch.sh, never blocks.
+# Hook: Stop  (peer of budget-governor.sh)
+# Exit 0 always; never blocks.
 # Spec: docs/superpowers/specs/2026-05-18-done-hook-design.md §Component 3
 set -o pipefail
 

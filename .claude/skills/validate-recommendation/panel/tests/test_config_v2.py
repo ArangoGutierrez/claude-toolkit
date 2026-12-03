@@ -1,9 +1,9 @@
 """Config contract for panel v2: external voter backends, quorum, run budget.
 
 v2 seats are external models that vote blinded on merits: codex-cli (a
-local `codex exec` subprocess), nat-nim (Nemotron), and jev-systemone
-(a Jev-protocol decision model scored as a voter). The run budget bounds
-the whole fan-out; quorum says how many valid votes a decision needs.
+local `codex exec` subprocess), nat-nim (Nemotron), and http-classifier
+(an endpoint returning one probability per option, scored as a voter). The
+run budget bounds the whole fan-out; quorum says how many valid votes a decision needs.
 """
 import textwrap
 
@@ -22,7 +22,7 @@ def _three_seats(extra: str = "") -> str:
         panelists:
           - {id: cx, role: VOTER, enabled: true, backend: codex-cli, model: gpt-x, blind: true}
           - {id: nm, role: VOTER, enabled: true, backend: nat-nim, model: m-1, blind: true}
-          - {id: oj, role: VOTER, enabled: true, backend: jev-systemone, model: j-1, blind: true}
+          - {id: oj, role: VOTER, enabled: true, backend: http-classifier, model: j-1, blind: true}
     """ + extra
 
 
@@ -61,17 +61,17 @@ def test_reasoning_effort_outside_the_codex_levels_is_rejected(tmp_path):
     )
 
 
-def test_jev_systemone_seat_must_be_blind(tmp_path):
+def test_http_classifier_seat_must_be_blind(tmp_path):
     from panel.config import load_config, ConfigError
     cfg = _write_yaml(tmp_path, """
         version: 1
         panelists:
-          - {id: oj, role: VOTER, enabled: true, backend: jev-systemone, model: j-1}
+          - {id: oj, role: VOTER, enabled: true, backend: http-classifier, model: j-1}
     """)
     with pytest.raises(ConfigError) as exc:
         load_config(cfg)
     assert str(exc.value) == (
-        "config: panelists[0] (id 'oj') uses backend 'jev-systemone', which "
+        "config: panelists[0] (id 'oj') uses backend 'http-classifier', which "
         "only answers blinded; set blind: true"
     )
 

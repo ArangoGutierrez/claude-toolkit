@@ -5,7 +5,7 @@ Contract, mirroring `panel dispatch`:
 - exit 1 only when a caller-supplied path is invalid;
 - any stale signal at --output is removed first, so a failed run can
   never leave the previous question's signal behind for aggregate.
-The endpoint is replaced at the single seam (_post_systemone).
+The endpoint is replaced at the single seam (_post_classifier).
 """
 from __future__ import annotations
 
@@ -32,8 +32,8 @@ VETO_ON = """
 veto:
   enabled: true
   mode: shadow
-  base_url: https://jev.example.test/typesafe
-  model: openjev-4b
+  base_url: https://classifier.example.test/gateway
+  model: example-classifier
 """
 
 
@@ -69,10 +69,10 @@ def seam(monkeypatch):
 
     def fake(url, body, api_key, timeout):
         bodies.append(body)
-        return {"model": "openjev-4b", "answers": {"best_option": {
+        return {"model": "example-classifier", "answers": {"best_option": {
             "probabilities": {"NATS": 0.3, "Kafka": 0.7}}}}
 
-    monkeypatch.setattr(veto_mod, "_post_systemone", fake)
+    monkeypatch.setattr(veto_mod, "_post_classifier", fake)
     monkeypatch.setenv("PANEL_VETO_API_KEY", "k")
     monkeypatch.delenv("CLAUDE_PANEL_VETO_ENDPOINT", raising=False)
     return bodies
@@ -113,7 +113,7 @@ def test_endpoint_failure_still_exits_zero_with_an_error_signal(tmp_path, monkey
     def boom(*a, **k):
         raise TimeoutError("read timed out")
 
-    monkeypatch.setattr(veto_mod, "_post_systemone", boom)
+    monkeypatch.setattr(veto_mod, "_post_classifier", boom)
     monkeypatch.setenv("PANEL_VETO_API_KEY", "k")
     out = tmp_path / "veto.signal"
     rc = main(["veto-score", "--config", _config(tmp_path, VETO_ON),
@@ -135,6 +135,6 @@ def test_lint_config_reports_the_veto_state(tmp_path, capsys, monkeypatch):
     rc = main(["lint-config", "--config", _config(tmp_path, VETO_ON)])
     out = capsys.readouterr().out
     assert rc == 0
-    assert "veto: enabled (shadow), model=openjev-4b, endpoint=https://jev.example.test" in out
+    assert "veto: enabled (shadow), model=example-classifier, endpoint=https://classifier.example.test" in out
     # Only scheme and host are printed; the path can carry routing detail.
-    assert "/typesafe" not in out
+    assert "/gateway" not in out

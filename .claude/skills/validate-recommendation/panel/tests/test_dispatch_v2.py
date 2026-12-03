@@ -1,9 +1,9 @@
-"""dispatch for v2 voters: blinded CHOICE replies, codex-cli, jev-systemone.
+"""dispatch for v2 voters: blinded CHOICE replies, codex-cli, http-classifier.
 
 codex-cli is exercised through a real subprocess: a fake `codex` script
 (pointed at by $CLAUDE_PANEL_CODEX_BIN) records its argv and stdin and
 writes its reply to the -o path, exactly where the real CLI writes it.
-jev-systemone goes through veto.score's single seam, _post_systemone.
+http-classifier goes through veto.score's single seam, _post_classifier.
 """
 import json
 import os
@@ -155,9 +155,9 @@ def test_codex_timeout_is_error(tmp_path, fake_codex, monkeypatch):
     )
 
 
-# ---- jev-systemone ----------------------------------------------------------
+# ---- http-classifier ----------------------------------------------------------
 
-JEV_SEAT = "- {id: oj, role: VOTER, enabled: true, backend: jev-systemone, model: j-1, blind: true}"
+CLASSIFIER_SEAT = "- {id: oj, role: VOTER, enabled: true, backend: http-classifier, model: j-1, blind: true}"
 
 
 def _question(tmp_path):
@@ -172,7 +172,7 @@ def _question(tmp_path):
     return q
 
 
-def test_jev_seat_votes_for_the_most_probable_option(tmp_path, monkeypatch):
+def test_classifier_seat_votes_for_the_most_probable_option(tmp_path, monkeypatch):
     import panel.veto as veto_mod
     sent = {}
 
@@ -181,21 +181,21 @@ def test_jev_seat_votes_for_the_most_probable_option(tmp_path, monkeypatch):
         return {"model": "j-1", "answers": {"best_option": {
             "probabilities": {"Alpha": 0.2, "Beta": 0.8}}}}
 
-    monkeypatch.setattr(veto_mod, "_post_systemone", fake_post)
-    monkeypatch.setenv("CLAUDE_PANEL_VETO_ENDPOINT", "https://jev.example.com")
+    monkeypatch.setattr(veto_mod, "_post_classifier", fake_post)
+    monkeypatch.setenv("CLAUDE_PANEL_VETO_ENDPOINT", "https://classifier.example.com")
     monkeypatch.setenv("PANEL_VETO_API_KEY", "k")
-    rc, text = _run("oj", *_files(tmp_path, JEV_SEAT), question_file=_question(tmp_path))
+    rc, text = _run("oj", *_files(tmp_path, CLASSIFIER_SEAT), question_file=_question(tmp_path))
     assert rc == 0
     assert text == "CHOICE: Beta\nRATIONALE: P=0.80 for this option; runner-up Alpha P=0.20\n"
-    assert sent["url"] == "https://jev.example.com/v1/systemone"
+    assert sent["url"] == "https://classifier.example.com/v1/classify"
     assert sent["body"]["model"] == "j-1"
     assert "secret reasoning" not in json.dumps(sent["body"])
     assert "Recommended" not in json.dumps(sent["body"])
 
 
-def test_jev_seat_error_becomes_error_verdict(tmp_path, monkeypatch):
+def test_classifier_seat_error_becomes_error_verdict(tmp_path, monkeypatch):
     monkeypatch.delenv("CLAUDE_PANEL_VETO_ENDPOINT", raising=False)
-    rc, text = _run("oj", *_files(tmp_path, JEV_SEAT), question_file=_question(tmp_path))
+    rc, text = _run("oj", *_files(tmp_path, CLASSIFIER_SEAT), question_file=_question(tmp_path))
     assert rc == 0
     assert text == (
         "VERDICT: ERROR\nRATIONALE: panelist invocation failed: no_endpoint: "
@@ -203,7 +203,32 @@ def test_jev_seat_error_becomes_error_verdict(tmp_path, monkeypatch):
     )
 
 
-def test_jev_seat_without_question_file_is_a_caller_bug(tmp_path):
-    rc, text = _run("oj", *_files(tmp_path, JEV_SEAT))
+def test_classifier_seat_uses_the_veto_blocks_endpoint_and_path(tmp_path, monkeypatch):
+    import panel.veto as veto_mod
+    sent = {}
+
+    def fake_post(url, body, api_key, timeout):
+        sent.update(url=url, body=body)
+        return {"model": "j-1", "answers": {"best_option": {
+            "probabilities": {"Alpha": 0.9, "Beta": 0.1}}}}
+
+    monkeypatch.setattr(veto_mod, "_post_classifier", fake_post)
+    monkeypatch.delenv("CLAUDE_PANEL_VETO_ENDPOINT", raising=False)
+    monkeypatch.setenv("PANEL_VETO_API_KEY", "k")
+    cfg, persona, prompt, out = _files(tmp_path, CLASSIFIER_SEAT)
+    cfg.write_text(cfg.read_text() + textwrap.dedent("""
+        veto:
+          base_url: https://classifier.example.com/gateway
+          path: /api/v2/score
+    """))
+    rc, text = _run("oj", cfg, persona, prompt, out, question_file=_question(tmp_path))
+    assert rc == 0
+    assert text.startswith("CHOICE: Alpha\n")
+    assert sent["url"] == "https://classifier.example.com/gateway/api/v2/score"
+    assert sent["body"]["model"] == "j-1"
+
+
+def test_classifier_seat_without_question_file_is_a_caller_bug(tmp_path):
+    rc, text = _run("oj", *_files(tmp_path, CLASSIFIER_SEAT))
     assert rc == 1
     assert text is None

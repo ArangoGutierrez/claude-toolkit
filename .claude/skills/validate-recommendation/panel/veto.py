@@ -1,9 +1,9 @@
-"""Blinded, non-voting veto on HOLD auto-takes, scored by a Jev-protocol model.
+"""Blinded, non-voting veto on HOLD auto-takes, scored by an HTTP classifier.
 
 On HOLD the skill takes the recommended option without asking the user.
 This module adds one cheap reader that never saw the recommendation and is
-not a Claude model: it asks a decision model (OpenJev, or anything that
-serves POST /v1/systemone) which option is best on its merits. In enforce
+not a Claude model: it asks a classifier endpoint which option is best on
+its merits. In enforce
 mode, when that reader clearly prefers another option, the HOLD becomes a
 SOFT-DISSENT and the user is asked. It never casts a vote, it never
 produces a HOLD, and every failure is a no-op: the panel verdict stands.
@@ -11,7 +11,7 @@ produces a HOLD, and every failure is a no-op: the panel verdict stands.
 Two halves, kept apart on purpose:
 - score(): network I/O, run by `panel veto-score` inside the skill's
   fan-out message, result written to <workdir>/veto.signal. The single
-  mockable seam is _post_systemone().
+  mockable seam is _post_classifier().
 - apply_veto(): pure, run by aggregate() right after severity.decide().
 
 Blinding: the request carries exactly what a blinded seat sees, the
@@ -22,9 +22,16 @@ survives stripping anywhere (a bracketed or bare-word marker, a description
 or question that names it), the veto refuses to score that question rather
 than send a hint.
 
-Keys: $PANEL_VETO_API_KEY always; the DA's $PANEL_DA_API_KEY and
-$NVIDIA_API_KEY only when the endpoint host is under nvidia.com, so an
-NVIDIA key is never sent to a third-party endpoint.
+Wire contract: POST <base_url><path> (path default /v1/classify) with
+  {"model", "state": {"decision": question},
+   "questions": {"best_option": {"type": "choice", "instructions",
+                                 "criteria": {label: description}}}}
+and expect {"answers": {"best_option": {"probabilities": {label: p}}}}
+over exactly the labels sent. $CLAUDE_PANEL_VETO_ENDPOINT and
+$CLAUDE_PANEL_VETO_PATH override base_url and path.
+
+Key: $PANEL_VETO_API_KEY only, as a bearer token. No other seat's key is
+ever sent to the classifier endpoint.
 """
 from __future__ import annotations
 
@@ -43,7 +50,7 @@ from dataclasses import replace
 from pathlib import Path
 from urllib.parse import urlparse
 
-from panel.config import LOOPBACK_HOSTS, Veto, endpoint_is_acceptable
+from panel.config import LOOPBACK_HOSTS, Veto, endpoint_is_acceptable, path_is_acceptable
 from panel.prompt import blinded_options, strip_marker
 from panel.sanitize import strip_markdown
 from panel.severity import Directive
@@ -55,8 +62,8 @@ INSTRUCTIONS = (
     "the state. Which option is the best choice on its merits?"
 )
 VETO_KEY_ENV = "PANEL_VETO_API_KEY"
-NVIDIA_ONLY_KEY_ENV = ("PANEL_DA_API_KEY", "NVIDIA_API_KEY")
 ENDPOINT_ENV = "CLAUDE_PANEL_VETO_ENDPOINT"
+PATH_ENV = "CLAUDE_PANEL_VETO_PATH"
 _MAX_RESPONSE_BYTES = 1 << 20
 _RECOMMEND_RE = re.compile(r"recommend", re.IGNORECASE)
 
@@ -137,11 +144,14 @@ def _score(veto: Veto, question: str, options: list[tuple[str, str]]):
     if not endpoint_is_acceptable(base):
         raise _Failure("insecure_endpoint",
                        "endpoint must use https (plain http only to a loopback host)")
-    api_key = _api_key(urlparse(base).hostname or "")
+    path = os.environ.get(PATH_ENV) or veto.path
+    if not path_is_acceptable(path):
+        raise _Failure("bad_path",
+                       "endpoint path must be an absolute URL path "
+                       "(no query, fragment, '..' or host)")
+    api_key = os.environ.get(VETO_KEY_ENV, "")
     if not api_key:
-        raise _Failure("no_api_key",
-                       f"set ${VETO_KEY_ENV} (${NVIDIA_ONLY_KEY_ENV[0]} and "
-                       f"${NVIDIA_ONLY_KEY_ENV[1]} are used only for nvidia.com hosts)")
+        raise _Failure("no_api_key", f"set ${VETO_KEY_ENV}")
     if not (api_key.isascii() and api_key.isprintable()):
         raise _Failure("bad_api_key", "the API key has non-printable characters")
 
@@ -156,8 +166,8 @@ def _score(veto: Veto, question: str, options: list[tuple[str, str]]):
     }
     try:
         response = _call_with_deadline(
-            _post_systemone, veto.timeout_seconds,
-            f"{base}/v1/systemone", body, api_key, veto.timeout_seconds,
+            _post_classifier, veto.timeout_seconds,
+            f"{base}{path}", body, api_key, veto.timeout_seconds,
         )
     except urllib.error.HTTPError as e:
         e.close()
@@ -205,17 +215,6 @@ def _parse_probabilities(response: dict, labels: list[str]) -> dict[str, float]:
     return {label: round(p / total, 6) for label, p in values.items()}
 
 
-def _api_key(host: str) -> str:
-    """$PANEL_VETO_API_KEY anywhere; the DA/NVIDIA keys only on nvidia.com."""
-    key = os.environ.get(VETO_KEY_ENV, "")
-    if key:
-        return key
-    host = host.lower().rstrip(".")
-    if host == "nvidia.com" or host.endswith(".nvidia.com"):
-        return next((os.environ[v] for v in NVIDIA_ONLY_KEY_ENV if os.environ.get(v)), "")
-    return ""
-
-
 def _call_with_deadline(fn, deadline: float, *args):
     """Run fn(*args) with a total wall-clock deadline.
 
@@ -250,7 +249,7 @@ class _NoRedirect(urllib.request.HTTPRedirectHandler):
         return None
 
 
-def _post_systemone(url: str, body: dict, api_key: str, timeout: float) -> dict:
+def _post_classifier(url: str, body: dict, api_key: str, timeout: float) -> dict:
     """The single mockable seam: one POST, JSON in, JSON out.
 
     Loopback hosts bypass any configured HTTP proxy; every other host uses

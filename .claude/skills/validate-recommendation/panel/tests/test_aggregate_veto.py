@@ -35,7 +35,7 @@ def _setup(tmp_path, veto_yaml: str, probs: dict | None):
     )
     if probs is not None:
         (work / "veto.signal").write_text(json.dumps(
-            {"status": "ok", "model": "openjev-4b", "probabilities": probs,
+            {"status": "ok", "model": "example-classifier", "probabilities": probs,
              "latency_ms": 7}))
     return str(cfg), str(work)
 
@@ -45,8 +45,8 @@ def _veto(mode: str) -> str:
         veto:
           enabled: true
           mode: {mode}
-          base_url: https://jev.example.test/typesafe
-          model: openjev-4b
+          base_url: https://classifier.example.test/gateway
+          model: example-classifier
     """
 
 
@@ -62,7 +62,7 @@ def test_enforce_downgrades_the_hold_and_records_it(tmp_path, decisions_log):
     out = json.loads(aggregate(cfg, work, "Option A (Recommended)"))
     assert out["verdict"] == "SOFT-DISSENT"
     assert out["summary"].startswith(
-        "**Panel review:** Veto model openjev-4b (blinded) prefers Option B")
+        "**Panel review:** Veto model example-classifier (blinded) prefers Option B")
     row = _last_row(decisions_log)
     assert row["verdict"] == "SOFT-DISSENT"
     assert row["veto"]["applied"] is True
@@ -114,7 +114,7 @@ def _question_file(tmp_path, question, labels):
 def test_explicit_signal_path_is_read_and_then_consumed(tmp_path, decisions_log):
     cfg, work = _setup(tmp_path, _veto("enforce"), None)
     sig = tmp_path / "work" / "veto-q1.signal"
-    sig.write_text(json.dumps({"status": "ok", "model": "openjev-4b",
+    sig.write_text(json.dumps({"status": "ok", "model": "example-classifier",
                                "probabilities": DISAGREE}))
     out = json.loads(aggregate(cfg, work, "Option A (Recommended)", veto_signal=str(sig)))
     assert out["verdict"] == "SOFT-DISSENT"
@@ -126,7 +126,7 @@ def test_signal_from_another_question_with_the_same_labels_is_stale(tmp_path, de
     cfg, work = _setup(tmp_path, _veto("enforce"), None)
     sig = tmp_path / "work" / "veto.signal"
     sig.write_text(json.dumps({
-        "status": "ok", "model": "openjev-4b",
+        "status": "ok", "model": "example-classifier",
         "probabilities": {"Yes": 0.05, "No": 0.95},
         "question_digest": question_digest("Ship it on Friday?", ["Yes", "No"]),
     }))

@@ -3,7 +3,7 @@
 YAML-based config (NAT-compatible). Enforces the odd-N invariant on the
 COUNT OF ENABLED PANELISTS (not total). Whitelists backend strings so
 typos surface at load time, not dispatch time. Model backends (nat-*,
-codex-cli, jev-systemone) require 'model'; claude-subagent backend requires
+codex-cli, http-classifier) require 'model'; claude-subagent backend requires
 'subagent_type'.
 """
 from __future__ import annotations
@@ -16,18 +16,19 @@ import yaml
 
 VALID_BACKENDS = {
     "nat-nim", "nat-anthropic", "nat-openai", "claude-subagent",
-    "codex-cli", "jev-systemone",
+    "codex-cli", "http-classifier",
 }
 # Backends that call a named model and so require `model`.
-MODEL_BACKENDS = {"nat-nim", "nat-anthropic", "nat-openai", "codex-cli", "jev-systemone"}
+MODEL_BACKENDS = {"nat-nim", "nat-anthropic", "nat-openai", "codex-cli", "http-classifier"}
 # Backends that can only answer blinded (a CHOICE, never a VERDICT).
-BLIND_ONLY_BACKENDS = {"jev-systemone"}
+BLIND_ONLY_BACKENDS = {"http-classifier"}
 # Reasoning levels `codex exec -c model_reasoning_effort=...` accepts.
 VALID_REASONING_EFFORTS = {"low", "medium", "high", "xhigh", "max", "ultra"}
 VALID_HARD_THRESHOLDS = {"majority", "supermajority"}
 VALID_FAILURE_MODES = {"strict", "graceful", "auto"}
 VALID_VETO_MODES = {"shadow", "enforce"}
-VALID_VETO_BACKENDS = {"systemone"}
+VALID_VETO_BACKENDS = {"http-classifier"}
+DEFAULT_CLASSIFIER_PATH = "/v1/classify"
 LOOPBACK_HOSTS = {"127.0.0.1", "localhost", "::1"}
 
 
@@ -96,19 +97,33 @@ class Telemetry:
 class Veto:
     """Optional blinded check on HOLD auto-takes. It never votes.
 
-    backend 'systemone' speaks the Jev wire protocol
-    (POST <base_url>/v1/systemone). base_url may be left empty and supplied
-    at run time through $CLAUDE_PANEL_VETO_ENDPOINT, so a private endpoint
-    never has to live in a shared config file.
+    backend 'http-classifier' POSTs the blinded options as JSON to
+    <base_url><path> and reads back one probability per option (the request
+    and response shapes are in panel/veto.py). base_url and path may be left
+    at their defaults and supplied at run time through
+    $CLAUDE_PANEL_VETO_ENDPOINT and $CLAUDE_PANEL_VETO_PATH, so a private
+    endpoint never has to live in a shared config file. http-classifier
+    panelist seats use the same endpoint and path.
     """
     enabled: bool = False
     mode: Literal["shadow", "enforce"] = "shadow"
-    backend: str = "systemone"
+    backend: str = "http-classifier"
     base_url: str = ""
+    path: str = DEFAULT_CLASSIFIER_PATH
     model: str = ""
     timeout_seconds: float = 10.0
     p_max: float = 0.2      # veto only if P(recommended) <= p_max
     margin: float = 0.3     # ... and P(best) - P(recommended) >= margin
+
+
+def path_is_acceptable(path: str) -> bool:
+    """An absolute URL path and nothing more: it starts with one '/', and
+    carries no query, fragment, whitespace, '..' segment or other host."""
+    if not path.startswith("/") or path.startswith("//"):
+        return False
+    if not (path.isascii() and path.isprintable()) or any(c in path for c in "?# \t"):
+        return False
+    return ".." not in path.split("/")
 
 
 def endpoint_is_acceptable(url: str) -> bool:
@@ -317,8 +332,9 @@ def _load_veto(v) -> Veto:
     veto = Veto(
         enabled=_bool("enabled", False),
         mode=_str("mode", "shadow"),
-        backend=_str("backend", "systemone"),
+        backend=_str("backend", "http-classifier"),
         base_url=_str("base_url", ""),
+        path=_str("path", DEFAULT_CLASSIFIER_PATH),
         model=_str("model", ""),
         timeout_seconds=_num("timeout_seconds", 10.0),
         p_max=_num("p_max", 0.2),
@@ -350,6 +366,12 @@ def _load_veto(v) -> Veto:
                 f"veto.base_url must use https (plain http only to a loopback "
                 f"host), got '{veto.base_url}'"
             )
+    if not path_is_acceptable(veto.path):
+        raise ConfigError(
+            f"veto.path must be an absolute URL path such as "
+            f"'{DEFAULT_CLASSIFIER_PATH}' (no query, fragment, '..' or host), "
+            f"got '{veto.path}'"
+        )
     if veto.enabled and not veto.model:
         raise ConfigError("veto.model is required when veto.enabled is true")
     return veto

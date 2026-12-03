@@ -76,7 +76,7 @@ in-process as a spawned agent.
   non-zero on a mismatch, because the runtime failure is silent: a reply
   carrying no `VERDICT:` line is scored ERROR for that panelist on every
   question. A blinded external seat (`nat-*` or `codex-cli`) takes role
-  `VOTER`, whose persona asks for `CHOICE:`; a `jev-systemone` seat must be
+  `VOTER`, whose persona asks for `CHOICE:`; a `http-classifier` seat must be
   blinded.
 - **The background advisor runs external seats only.** While the user is
   present, `panel advise` runs every seat except `claude-subagent` ones,

@@ -1,4 +1,4 @@
-"""Tests for panel.veto: the blinded OpenJev check on HOLD auto-takes.
+"""Tests for panel.veto: the blinded HTTP-classifier check on HOLD auto-takes.
 
 The veto never votes. In enforce mode it can turn exactly one verdict,
 HOLD, into SOFT-DISSENT; in shadow mode it changes nothing and only
@@ -7,7 +7,7 @@ untouched, and every failure (no signal, error signal, a signal for a
 different question) must be a no-op, because the veto is advisory.
 
 Mock discipline: apply_veto() is pure and needs no mocks. score() is
-tested once through the single seam (_post_systemone) and once over real
+tested once through the single seam (_post_classifier) and once over real
 HTTP against a loopback server, so the urllib path is exercised too.
 """
 from __future__ import annotations
@@ -32,8 +32,8 @@ from panel.veto import (
 
 def _cfg(**over) -> Veto:
     base = dict(
-        enabled=True, mode="enforce", backend="systemone",
-        base_url="https://jev.example.test/typesafe", model="openjev-4b",
+        enabled=True, mode="enforce", backend="http-classifier",
+        base_url="https://classifier.example.test/gateway", model="example-classifier",
         timeout_seconds=5.0, p_max=0.2, margin=0.3,
     )
     base.update(over)
@@ -46,7 +46,7 @@ def _hold(summary="DA: fine. PE: fine. QA: fine.") -> Directive:
 
 
 def _ok_signal(probs: dict[str, float]) -> dict:
-    return {"status": "ok", "model": "openjev-4b",
+    return {"status": "ok", "model": "example-classifier",
             "probabilities": probs, "latency_ms": 42}
 
 
@@ -55,7 +55,7 @@ REC = "Option A (Recommended)"
 
 # ---- apply_veto: the only transition is HOLD -> SOFT-DISSENT ----
 
-def test_enforce_turns_a_hold_into_soft_dissent_when_openjev_prefers_another_option():
+def test_enforce_turns_a_hold_into_soft_dissent_when_the_classifier_prefers_another_option():
     d, rec = apply_veto(
         _hold("DA: fine."),
         _ok_signal({"Option A": 0.1, "Option B": 0.8, "Option C": 0.1}),
@@ -63,7 +63,7 @@ def test_enforce_turns_a_hold_into_soft_dissent_when_openjev_prefers_another_opt
     )
     assert d.verdict == "SOFT-DISSENT"
     assert d.summary == (
-        "**Panel review:** Veto model openjev-4b (blinded) prefers Option B "
+        "**Panel review:** Veto model example-classifier (blinded) prefers Option B "
         "(p=0.80 vs 0.10 for the recommendation). DA: fine."
     )
     assert d.rationale_gate_passed is False
@@ -158,7 +158,7 @@ def test_a_signal_for_another_question_with_shared_labels_is_ignored():
     assert rec["applied"] is True
 
 
-def test_no_veto_when_openjev_agrees_with_the_recommendation():
+def test_no_veto_when_the_classifier_agrees_with_the_recommendation():
     d, rec = apply_veto(
         _hold(), _ok_signal({"Option A": 0.9, "Option B": 0.1}), REC, _cfg(),
     )
@@ -199,7 +199,7 @@ def test_missing_signal_is_a_no_op():
 def test_error_signal_is_a_no_op_and_keeps_only_the_error_code():
     original = _hold()
     sig = {"status": "error", "error_code": "http_404",
-           "error": "HTTP 404 from https://internal.host/v1/systemone"}
+           "error": "HTTP 404 from https://internal.host/v1/classify"}
     d, rec = apply_veto(original, sig, REC, _cfg())
     assert d == original
     assert rec == {"status": "error", "mode": "enforce", "error_code": "http_404"}
@@ -242,7 +242,7 @@ def captured(monkeypatch):
     def fake(url, body, api_key, timeout):
         calls.append({"url": url, "body": body, "api_key": api_key, "timeout": timeout})
         return {
-            "model": "openjev-4b",
+            "model": "example-classifier",
             "answers": {"best_option": {
                 "type": "choice",
                 "choice": "hashicorp/go-retryablehttp",
@@ -255,7 +255,7 @@ def captured(monkeypatch):
             }},
         }
 
-    monkeypatch.setattr(veto_mod, "_post_systemone", fake)
+    monkeypatch.setattr(veto_mod, "_post_classifier", fake)
     for var in ("PANEL_VETO_API_KEY", "PANEL_DA_API_KEY", "NVIDIA_API_KEY",
                 "CLAUDE_PANEL_VETO_ENDPOINT"):
         monkeypatch.delenv(var, raising=False)
@@ -266,8 +266,8 @@ def test_request_is_blinded_and_uses_stripped_labels(captured, monkeypatch):
     monkeypatch.setenv("PANEL_VETO_API_KEY", "k-veto")
     score(_cfg(), QUESTION, OPTIONS)
     body = captured[0]["body"]
-    assert captured[0]["url"] == "https://jev.example.test/typesafe/v1/systemone"
-    assert body["model"] == "openjev-4b"
+    assert captured[0]["url"] == "https://classifier.example.test/gateway/v1/classify"
+    assert body["model"] == "example-classifier"
     q = body["questions"]["best_option"]
     assert q["type"] == "choice"
     assert set(q["criteria"]) == {
@@ -337,30 +337,18 @@ def test_probabilities_are_renormalized_over_the_sent_labels(captured, monkeypat
     }
 
 
-NV = "https://gateway.example.nvidia.com/typesafe"
-
-
-def test_api_key_precedence_on_an_nvidia_host_is_veto_then_da_then_nvidia(captured, monkeypatch):
+def test_only_the_veto_key_is_ever_sent(captured, monkeypatch):
+    # Keys meant for other seats never reach the classifier endpoint,
+    # whatever its host: the veto has exactly one key of its own.
     monkeypatch.setenv("NVIDIA_API_KEY", "k-nvidia")
-    score(_cfg(base_url=NV), QUESTION, OPTIONS)
     monkeypatch.setenv("PANEL_DA_API_KEY", "k-da")
-    score(_cfg(base_url=NV), QUESTION, OPTIONS)
+    sig = score(_cfg(), QUESTION, OPTIONS)
+    assert sig["error_code"] == "no_api_key"
+    assert "PANEL_DA_API_KEY" not in sig["error"]
+    assert captured == []
     monkeypatch.setenv("PANEL_VETO_API_KEY", "k-veto")
-    score(_cfg(base_url=NV), QUESTION, OPTIONS)
-    assert [c["api_key"] for c in captured] == ["k-nvidia", "k-da", "k-veto"]
-
-
-def test_nvidia_keys_are_never_sent_to_a_non_nvidia_host(captured, monkeypatch):
-    monkeypatch.setenv("NVIDIA_API_KEY", "k-nvidia")
-    monkeypatch.setenv("PANEL_DA_API_KEY", "k-da")
-    sig = score(_cfg(base_url="https://api.typesafe.example"), QUESTION, OPTIONS)
-    assert sig["error_code"] == "no_api_key"
-    assert captured == []
-    # A lookalike host is not an NVIDIA host either.
-    sig = score(_cfg(base_url="https://gateway.nvidia.com.evil.example"),
-                QUESTION, OPTIONS)
-    assert sig["error_code"] == "no_api_key"
-    assert captured == []
+    score(_cfg(), QUESTION, OPTIONS)
+    assert [c["api_key"] for c in captured] == ["k-veto"]
 
 
 def test_a_key_with_a_line_break_is_refused_before_any_request(captured, monkeypatch):
@@ -372,9 +360,31 @@ def test_a_key_with_a_line_break_is_refused_before_any_request(captured, monkeyp
 
 def test_endpoint_env_overrides_config(captured, monkeypatch):
     monkeypatch.setenv("PANEL_VETO_API_KEY", "k")
-    monkeypatch.setenv("CLAUDE_PANEL_VETO_ENDPOINT", "https://other.example.test/typesafe/")
+    monkeypatch.setenv("CLAUDE_PANEL_VETO_ENDPOINT", "https://other.example.test/gateway/")
     score(_cfg(), QUESTION, OPTIONS)
-    assert captured[0]["url"] == "https://other.example.test/typesafe/v1/systemone"
+    assert captured[0]["url"] == "https://other.example.test/gateway/v1/classify"
+
+
+def test_configured_path_is_appended_to_the_endpoint(captured, monkeypatch):
+    monkeypatch.setenv("PANEL_VETO_API_KEY", "k")
+    score(_cfg(path="/api/v2/score"), QUESTION, OPTIONS)
+    assert captured[0]["url"] == "https://classifier.example.test/gateway/api/v2/score"
+
+
+def test_path_env_overrides_config(captured, monkeypatch):
+    monkeypatch.setenv("PANEL_VETO_API_KEY", "k")
+    monkeypatch.setenv("CLAUDE_PANEL_VETO_PATH", "/private/score")
+    score(_cfg(path="/api/v2/score"), QUESTION, OPTIONS)
+    assert captured[0]["url"] == "https://classifier.example.test/gateway/private/score"
+
+
+@pytest.mark.parametrize("path", ["private/score", "/a?b=1", "/a/../b", "//evil.example/x"])
+def test_a_bad_path_env_is_refused_before_any_request(captured, monkeypatch, path):
+    monkeypatch.setenv("PANEL_VETO_API_KEY", "k")
+    monkeypatch.setenv("CLAUDE_PANEL_VETO_PATH", path)
+    sig = score(_cfg(), QUESTION, OPTIONS)
+    assert sig["error_code"] == "bad_path"
+    assert captured == []
 
 
 def test_missing_api_key_fails_without_calling_the_endpoint(captured):
@@ -386,7 +396,7 @@ def test_missing_api_key_fails_without_calling_the_endpoint(captured):
 
 def test_plain_http_to_a_remote_host_is_refused(captured, monkeypatch):
     monkeypatch.setenv("PANEL_VETO_API_KEY", "k")
-    monkeypatch.setenv("CLAUDE_PANEL_VETO_ENDPOINT", "http://jev.example.test/typesafe")
+    monkeypatch.setenv("CLAUDE_PANEL_VETO_ENDPOINT", "http://classifier.example.test/gateway")
     sig = score(_cfg(), QUESTION, OPTIONS)
     assert sig["error_code"] == "insecure_endpoint"
     assert captured == []
@@ -394,7 +404,7 @@ def test_plain_http_to_a_remote_host_is_refused(captured, monkeypatch):
 
 def test_answer_with_foreign_labels_is_rejected(monkeypatch):
     monkeypatch.setenv("PANEL_VETO_API_KEY", "k")
-    monkeypatch.setattr(veto_mod, "_post_systemone", lambda *a, **k: {
+    monkeypatch.setattr(veto_mod, "_post_classifier", lambda *a, **k: {
         "answers": {"best_option": {"probabilities": {"resty": 0.5, "grpc": 0.5}}},
     })
     sig = score(_cfg(), QUESTION, OPTIONS)
@@ -404,7 +414,7 @@ def test_answer_with_foreign_labels_is_rejected(monkeypatch):
 
 def test_non_numeric_probability_is_rejected(monkeypatch):
     monkeypatch.setenv("PANEL_VETO_API_KEY", "k")
-    monkeypatch.setattr(veto_mod, "_post_systemone", lambda *a, **k: {
+    monkeypatch.setattr(veto_mod, "_post_classifier", lambda *a, **k: {
         "answers": {"best_option": {"probabilities": {
             "net/http with a hand-rolled retry loop": "high",
             "hashicorp/go-retryablehttp": 0.5, "resty": 0.1}}},
@@ -415,7 +425,7 @@ def test_non_numeric_probability_is_rejected(monkeypatch):
 @pytest.mark.parametrize("value", [float("nan"), float("inf"), -0.1, 10 ** 400])
 def test_non_finite_negative_or_overflowing_probability_is_rejected(monkeypatch, value):
     monkeypatch.setenv("PANEL_VETO_API_KEY", "k")
-    monkeypatch.setattr(veto_mod, "_post_systemone", lambda *a, **k: {
+    monkeypatch.setattr(veto_mod, "_post_classifier", lambda *a, **k: {
         "answers": {"best_option": {"probabilities": {
             "net/http with a hand-rolled retry loop": value,
             "hashicorp/go-retryablehttp": 0.5, "resty": 0.1}}},
@@ -425,7 +435,7 @@ def test_non_finite_negative_or_overflowing_probability_is_rejected(monkeypatch,
 
 def test_probabilities_whose_sum_overflows_are_rejected(monkeypatch):
     monkeypatch.setenv("PANEL_VETO_API_KEY", "k")
-    monkeypatch.setattr(veto_mod, "_post_systemone", lambda *a, **k: {
+    monkeypatch.setattr(veto_mod, "_post_classifier", lambda *a, **k: {
         "answers": {"best_option": {"probabilities": {
             "net/http with a hand-rolled retry loop": 1e308,
             "hashicorp/go-retryablehttp": 1e308, "resty": 0.0}}},
@@ -443,7 +453,7 @@ def test_score_never_raises(monkeypatch, exc, code):
     def boom(*a, **k):
         raise exc
 
-    monkeypatch.setattr(veto_mod, "_post_systemone", boom)
+    monkeypatch.setattr(veto_mod, "_post_classifier", boom)
     sig = score(_cfg(), QUESTION, OPTIONS)
     assert sig["status"] == "error"
     assert sig["error_code"] == code
@@ -456,7 +466,7 @@ def test_duplicate_labels_after_stripping_are_refused(captured, monkeypatch):
     assert captured == []
 
 
-# ---- real HTTP against a loopback systemone server ----
+# ---- real HTTP against a loopback classifier server ----
 
 class _Server:
     def __init__(self, status=200, delay=0.0, redirect_to=None, drip=0.0):
@@ -493,7 +503,7 @@ class _Server:
                 else:
                     labels = list(outer.requests[-1]["body"]["questions"]["best_option"]["criteria"])
                     probs = {lab: (1.0 if lab == "resty" else 0.0) for lab in labels}
-                    payload = json.dumps({"model": "openjev-4b", "answers": {
+                    payload = json.dumps({"model": "example-classifier", "answers": {
                         "best_option": {"type": "choice", "choice": "resty",
                                         "probabilities": probs, "confidence": 1.0}}}).encode()
                 self.send_response(status)
@@ -513,7 +523,7 @@ class _Server:
 
         self.httpd = ThreadingHTTPServer(("127.0.0.1", 0), H)
         self.httpd.daemon_threads = True
-        self.url = f"http://127.0.0.1:{self.httpd.server_address[1]}/typesafe"
+        self.url = f"http://127.0.0.1:{self.httpd.server_address[1]}/gateway"
         threading.Thread(target=self.httpd.serve_forever, daemon=True).start()
 
     def close(self):
@@ -536,7 +546,7 @@ def test_real_http_round_trip(clean_env):
         srv.close()
     assert sig["status"] == "ok"
     assert sig["probabilities"]["resty"] == 1.0
-    assert srv.requests[0]["path"] == "/typesafe/v1/systemone"
+    assert srv.requests[0]["path"] == "/gateway/v1/classify"
     assert srv.requests[0]["auth"] == "Bearer k-loopback"
 
 

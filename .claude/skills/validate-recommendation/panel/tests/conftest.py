@@ -72,3 +72,13 @@ def panel_env_file(tmp_path_factory, monkeypatch):
     path = tmp_path_factory.mktemp("panel-env") / "absent.env"
     monkeypatch.setenv("CLAUDE_PANEL_ENV_FILE", str(path))
     return path
+
+
+@pytest.fixture(autouse=True)
+def no_operator_classifier_path(monkeypatch):
+    """Keep an operator's $CLAUDE_PANEL_VETO_PATH out of every test.
+
+    The path override is read at request time, so a value exported in the
+    operator's shell would silently change every URL the tests assert on.
+    """
+    monkeypatch.delenv("CLAUDE_PANEL_VETO_PATH", raising=False)

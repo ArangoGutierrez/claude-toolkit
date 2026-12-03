@@ -43,7 +43,7 @@ def test_choice_with_the_description_appended_is_the_recommended_option(tmp_path
         "codex": "CHOICE: Add them to the decisions.jsonl row\nRATIONALE: joins.\n",
         "nemotron": ("CHOICE: Add them to the decisions.jsonl row - One record per "
                      "decision already exists.\nRATIONALE: atomic.\n"),
-        "openjev": "CHOICE: New metrics file\nRATIONALE: P=0.49.\n",
+        "classifier": "CHOICE: New metrics file\nRATIONALE: P=0.49.\n",
     })
     d = json.loads(aggregate(cfg, work, REC, question_file=q))
     by_id = {p["id"]: p for p in d["panelists"]}
@@ -55,7 +55,7 @@ def test_dissent_alternative_is_resolved_to_the_bare_label(tmp_path):
     cfg, work, q = _setup(tmp_path, {
         "codex": "CHOICE: Keep them only in run.json - Deleted at cleanup.\nRATIONALE: x.\n",
         "nemotron": "CHOICE: Add them to the decisions.jsonl row\nRATIONALE: y.\n",
-        "openjev": "CHOICE: Add them to the decisions.jsonl row\nRATIONALE: z.\n",
+        "classifier": "CHOICE: Add them to the decisions.jsonl row\nRATIONALE: z.\n",
     })
     d = json.loads(aggregate(cfg, work, REC, question_file=q))
     by_id = {p["id"]: p for p in d["panelists"]}
@@ -67,11 +67,11 @@ def test_choice_matching_no_option_is_an_error(tmp_path):
     cfg, work, q = _setup(tmp_path, {
         "codex": "CHOICE: Something else entirely\nRATIONALE: x.\n",
         "nemotron": "CHOICE: Add them to the decisions.jsonl row\nRATIONALE: y.\n",
-        "openjev": "CHOICE: Add them to the decisions.jsonl row\nRATIONALE: z.\n",
+        "classifier": "CHOICE: Add them to the decisions.jsonl row\nRATIONALE: z.\n",
     })
     d = json.loads(aggregate(cfg, work, REC, question_file=q))
     assert d["verdict"] == "HOLD"
-    assert [p["id"] for p in d["panelists"]] == ["nemotron", "openjev"]
+    assert [p["id"] for p in d["panelists"]] == ["nemotron", "classifier"]
 
 
 def test_dissent_summary_counts_holds_and_names_dissenting_seats(tmp_path):
@@ -81,16 +81,16 @@ def test_dissent_summary_counts_holds_and_names_dissenting_seats(tmp_path):
         version: 1
         panelists:
           - {id: codex, role: VOTER, enabled: true, backend: nat-nim, model: m, blind: true}
-          - {id: openjev, role: VOTER, enabled: true, backend: nat-nim, model: m, blind: true}
+          - {id: classifier, role: VOTER, enabled: true, backend: nat-nim, model: m, blind: true}
           - {id: nemotron, role: VOTER, enabled: true, backend: nat-nim, model: m, blind: true}
         failure_mode:
           quorum: 1
     """))
     d = decide(load_config(cfg_path), [
         ParsedVerdict("codex", "VOTER", "HOLD", "Joins latency to verdicts. More text.", "n/a"),
-        ParsedVerdict("openjev", "VOTER", "OVERTURN",
+        ParsedVerdict("classifier", "VOTER", "OVERTURN",
                       "P=0.49 for this option. Runner-up P=0.40.", "New metrics file"),
         ParsedVerdict("nemotron", "VOTER", "ERROR", "panelist timed out after 45s", "n/a"),
     ])
     assert d.summary == ("**Panel review:** 1 of 2 hold. "
-                         "openjev → New metrics file: P=0.49 for this option.")
+                         "classifier → New metrics file: P=0.49 for this option.")

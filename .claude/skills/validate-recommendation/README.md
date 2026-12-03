@@ -22,7 +22,7 @@ review.
      path.
 3. SKILL.md dispatches enabled panelists from `~/.claude/panel/config.yml`
    in parallel. For each panelist:
-   - External backends (`nat-*`, `codex-cli`, `jev-systemone`): run by
+   - External backends (`nat-*`, `codex-cli`, `http-classifier`): run by
      `panel run`, one subprocess per seat under one wall-clock budget
    - Backend `claude-subagent`: routed to the `Agent` tool with the
      configured subagent type
@@ -50,7 +50,7 @@ backends. If you're using only Claude subagents, no env vars are required.
 | `$NVIDIA_API_KEY` | For `backend: nat-nim` panelists (NVIDIA Nemotron via langchain) |
 | `$ANTHROPIC_API_KEY` | For `backend: nat-anthropic` panelists |
 | `$OPENAI_API_KEY` | For `backend: nat-openai` panelists |
-| `$CLAUDE_PANEL_VETO_ENDPOINT`, `$PANEL_VETO_API_KEY` | For `backend: jev-systemone` panelists and the veto (see below) |
+| `$CLAUDE_PANEL_VETO_ENDPOINT`, `$PANEL_VETO_API_KEY` | For `backend: http-classifier` panelists and the veto (see below) |
 
 A `codex-cli` panelist needs the `codex` CLI on `PATH`, signed in with its
 own credentials (`$CLAUDE_PANEL_CODEX_BIN` overrides the binary). It runs
@@ -99,9 +99,11 @@ stakes=<level>`.
 ### Optional veto on HOLD auto-takes
 
 A `veto:` block in `config.yml` (disabled in the shipped template, with no
-endpoint) adds a non-voting check scored by a Jev-protocol decision model
-(`POST <base_url>/v1/systemone`, e.g. TypeSafe Jev or OpenJev behind a
-compatible gateway). It sees what a blinded seat sees, the question and the
+endpoint) adds a non-voting check scored by an HTTP classifier: any
+endpoint that takes the options as JSON at `POST <base_url><path>` (path
+default `/v1/classify`) and returns one probability per option. The request
+and response shapes are in the `panel/veto.py` docstring. It sees what a
+blinded seat sees, the question and the
 marker-stripped options with their descriptions, and is never told which
 option was recommended; if "recommend" survives stripping anywhere, it
 skips that question. In `enforce` mode it can turn a HOLD into a
@@ -116,7 +118,8 @@ descriptions leave the machine for the configured endpoint.
 | Variable | Effect |
 |----------|--------|
 | `CLAUDE_PANEL_VETO_ENDPOINT` | Overrides `veto.base_url`, so a private endpoint can stay out of the config file. |
-| `PANEL_VETO_API_KEY` | Bearer key. `$PANEL_DA_API_KEY` and `$NVIDIA_API_KEY` are used as fallbacks only when the endpoint host is under `nvidia.com`. |
+| `CLAUDE_PANEL_VETO_PATH` | Overrides `veto.path`, for the same reason. It must be an absolute URL path (no query, fragment, `..` or host). |
+| `PANEL_VETO_API_KEY` | Bearer key, and the only key ever sent to the classifier endpoint. |
 
 **What shadow data can and cannot tell you yet.** It gives the veto's
 agreement rate with each panel outcome and the distribution of
@@ -145,8 +148,9 @@ prints the directive.
 | `failure_mode.quorum` | unset | When set, at least this many valid votes decide on those votes; fewer is ERROR. The hard threshold stays a majority of the enabled count. |
 | `panelists[].reasoning_effort` | `low` | `codex-cli` only: `codex exec -c model_reasoning_effort=...`. |
 
-A `jev-systemone` seat is blind-only: it scores the marker-stripped options
-with the same request the veto sends and votes for the most probable one.
+An `http-classifier` seat is blind-only: it scores the marker-stripped
+options with the same request the veto sends, at the veto block's endpoint
+and path, and votes for the most probable one.
 A blinded `nat-*` or `codex-cli` seat takes role `VOTER`, whose persona
 (`personas/voter.md`) asks for a `CHOICE:` line. A choice that copies the label and then its
 description (`<label> - <description>`) resolves to that label; a choice
@@ -248,12 +252,12 @@ To reduce cost: `CLAUDE_PANEL=off` bypasses the panel entirely.
     │   ├── severity.py           (N-panelist decision tree; pure)
     │   ├── aggregate.py          (reads config, verdicts; emits JSON)
     │   ├── config.py             (config.yml parser)
-    │   ├── dispatch.py           (one seat: nat-*, codex-cli or jev-systemone)
+    │   ├── dispatch.py           (one seat: nat-*, codex-cli or http-classifier)
     │   ├── run.py                (parallel external fan-out, one budget)
     │   ├── advise.py             (background, non-gating panel)
     │   ├── envfile.py            (loads ~/.claude/panel/env)
     │   ├── stakes.py             (stakes of a question; verdict-to-action table)
-    │   ├── veto.py               (blinded Jev-protocol veto on HOLD; score + apply)
+    │   ├── veto.py               (blinded HTTP-classifier veto on HOLD; score + apply)
     │   ├── cli.py                (CLI for manual debugging)
     │   └── tests/                (pytest suite; 454 cases)
     ├── personas/                 (per-role persona files for config-driven dispatch)

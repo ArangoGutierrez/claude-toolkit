@@ -1,4 +1,4 @@
-"""Panelist dispatch: langchain providers, the codex CLI, and Jev voters.
+"""Panelist dispatch: langchain providers, the codex CLI, and HTTP classifiers.
 
 Called per nat-* panelist via `python -m panel dispatch --panelist <id>
 --config <path> --persona <path> --prompt-file <path> --output <path>`.
@@ -13,8 +13,8 @@ Contract:
 The single mockable seam for nat-* seats is `_invoke_nat(panelist, system,
 user)`. Tests mock it entirely. codex-cli seats run `codex exec` as a real
 subprocess (tests substitute a fake binary via $CLAUDE_PANEL_CODEX_BIN), and
-jev-systemone seats go through panel.veto.score, whose seam is
-_post_systemone.
+http-classifier seats go through panel.veto.score, whose seam is
+_post_classifier.
 
 A blinded seat replies with CHOICE/RATIONALE and its verdict file carries
 those two lines; aggregate() maps the CHOICE onto HOLD/OVERTURN. Below it lies langchain (ChatNVIDIA / ChatAnthropic /
@@ -90,22 +90,23 @@ def _invoke_codex(panelist: Panelist, system: str, user: str) -> str:
         shutil.rmtree(workdir, ignore_errors=True)
 
 
-def _invoke_jev(panelist: Panelist, question_file: Path) -> str:
-    """Score the blinded options with a Jev-protocol model; vote for the top one.
+def _invoke_classifier(panelist: Panelist, question_file: Path, veto) -> str:
+    """Score the blinded options with an HTTP classifier; vote for the top one.
 
     Reuses panel.veto.score, so the request is exactly what the veto sends:
     the question and the marker-stripped options, never the recommendation
-    or the reasoning.
+    or the reasoning. The seat uses the veto block's endpoint and path (and
+    their env overrides) with its own model and timeout.
     """
     import json
-    from panel.config import Veto
+    from dataclasses import replace
     from panel.veto import score
 
     payload = json.loads(question_file.read_text(encoding="utf-8"))
     options = [(str(o["label"]), str(o.get("description") or ""))
                for o in payload["options"]]
-    seat = Veto(enabled=True, model=panelist.model,
-                timeout_seconds=float(panelist.timeout_seconds))
+    seat = replace(veto, enabled=True, model=panelist.model,
+                   timeout_seconds=float(panelist.timeout_seconds))
     signal = score(seat, str(payload["question"]), options)
     if signal.get("status") != "ok":
         raise RuntimeError(f"{signal.get('error_code')}: {signal.get('error')}")
@@ -156,10 +157,10 @@ def dispatch(
     user_prompt = prompt_path.read_text(encoding="utf-8")
 
     question_path = None
-    if panelist.backend == "jev-systemone":
+    if panelist.backend == "http-classifier":
         question_path = Path(question_file).expanduser() if question_file else None
         if question_path is None or not question_path.is_file():
-            print(f"dispatch: backend 'jev-systemone' needs --question-file "
+            print(f"dispatch: backend 'http-classifier' needs --question-file "
                   f"(got {question_file!r})", file=sys.stderr)
             return 1
 
@@ -170,8 +171,8 @@ def dispatch(
     try:
         if panelist.backend == "codex-cli":
             text = _invoke_codex(panelist, system, user_prompt)
-        elif panelist.backend == "jev-systemone":
-            text = _invoke_jev(panelist, question_path)
+        elif panelist.backend == "http-classifier":
+            text = _invoke_classifier(panelist, question_path, cfg.veto)
         else:
             text = _extract_content(_invoke_nat(panelist, system, user_prompt))
         parsed = parse_verdict(text)

@@ -6,7 +6,7 @@ Subcommands shipped so far:
 - dispatch          (Phase 3b — langchain-provider-backed panelist dispatch)
 - build-prompt      (blinded panelist prompt body)
 - stats             (per-panelist dissent-rate health metric)
-- veto-score        (blinded Jev-protocol veto signal for one question)
+- veto-score        (blinded HTTP-classifier veto signal for one question)
 - run               (parallel fan-out of every external seat, one budget)
 - advise            (background non-gating panel for a hook's questions)
 
@@ -134,7 +134,7 @@ def main(argv: list[str] | None = None) -> int:
     disp.add_argument("--output", required=True, help="Verdict file output path")
     disp.add_argument(
         "--question-file", default=None,
-        help="The build-prompt question JSON (required by jev-systemone seats)",
+        help="The build-prompt question JSON (required by http-classifier seats)",
     )
 
     bp = sub.add_parser(

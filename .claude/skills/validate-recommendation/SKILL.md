@@ -14,7 +14,7 @@ directive, and act on it.
 The panel composition is **configurable**. The shipped template seats
 three: an adversarial DA, which is told which option was recommended, plus a
 blinded PE and QA Claude subagent, which are not. External seats (any
-backend but `claude-subagent`: `nat-*`, `codex-cli`, `jev-systemone`) run
+backend but `claude-subagent`: `nat-*`, `codex-cli`, `http-classifier`) run
 through `panel run`, in parallel under one wall-clock budget. When every
 enabled seat is external, a question costs ONE Bash call. Any seat can be
 turned off, and new ones added, in `config.yml`. This skill is

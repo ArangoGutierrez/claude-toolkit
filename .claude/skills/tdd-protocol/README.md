@@ -13,8 +13,8 @@ that has no failing test yet: the cycle holds by discipline, and the
 - You caught yourself writing implementation before a failing test exists:
   that is the wrong phase. Write the failing test first, then go back to the
   implementation.
-- Deciding whether to run the mutation gate (`mutation-gate.sh`) between Green
-  and Refactor, and interpreting what a survived-mutant result means.
+- Mutation-checking a guard between Green and Refactor, and deciding what a
+  surviving mutant means.
 - A diff is growing large and you want to isolate Red (test-writing) from
   Green (implementation) into separate subagent contexts, so the test author
   doesn't unconsciously shape the tests around the implementation they're
@@ -35,25 +35,24 @@ that has no failing test yet: the cycle holds by discipline, and the
       Theater test patterns detected in foo_test.go" and the issues it found
       on stderr; fix the test before going on.
 
-    > after Green, run the mutation gate before Refactor
-    → `mutation-gate.sh` runs gremlins (Go) or Stryker (TS/JS) on just the
-      changed packages; a result like "MUTATION GATE FAILED: 45% of mutants
-      survived (threshold: 30%)" means the tests are theater — go back to
-      Red and strengthen them before Refactor.
+    > after Green, mutate the guard before Refactor
+    → Delete or weaken the guard under test and rerun the suite. If it stays
+      green, the tests are theater: go back to Red and strengthen them before
+      Refactor. gremlins (Go) or Stryker (TS/JS) can supplement the hand
+      check for non-guard logic.
 
 ## Setup
 
 `test-quality-lint.sh` (PostToolUse hook on `Write|Edit`) ships wired into this
-toolkit's hook config. The Mutate phase is optional and needs one mutation tool
-on `PATH`:
+toolkit's hook config. The Mutate phase needs no tool for the hand check; for
+an automated pass over non-guard logic, put one mutation tool on `PATH`:
 
 ```sh
 go install github.com/go-gremlins/gremlins/cmd/gremlins@latest   # Go
 npx stryker init                                                  # TS/JS, once per repo
 ```
 
-Without either, `mutation-gate.sh` skips the gate for that language instead of
-blocking.
+Without either, skip the automated pass; the hand check still applies.
 
 ## Notes
 

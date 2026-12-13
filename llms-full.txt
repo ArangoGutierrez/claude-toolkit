@@ -2305,6 +2305,10 @@ Rsyncs `.claude/` and `.cursor/` from the repository into `~/`. Before overwriti
 the script creates a timestamped backup tarball of the existing live directories, so you can
 roll back if needed.
 
+`~/.cursor/mcp.json` is merged, not copied: a server in the repo file replaces the live
+server of the same name, and a server only the live file has (one Cursor or another tool
+added) stays. With `--delete`, the repo file replaces the live one whole.
+
 After the sync completes, the script runs a verification pass that checks:
 
 - Key files are present (`~/.claude/settings.json`, `~/.claude/CLAUDE.md`,

@@ -350,8 +350,43 @@ deploy_cursor() {
   for pattern in "${CURSOR_EXCLUDES[@]}"; do
     exclude_args+=(--exclude "$pattern")
   done
+  # mcp.json is merged below; --delete still copies the repo file whole.
+  $DELETE || exclude_args+=(--exclude /mcp.json)
 
   run_rsync "$src" "$dest" "${exclude_args[@]}"
+  $DELETE || merge_cursor_mcp
+}
+
+# Cursor and other tools add servers to the live mcp.json, and a whole-file
+# copy dropped them. A repo server replaces the live one of the same name; a
+# live-only server stays.
+merge_cursor_mcp() {
+  local src="$REPO_DIR/.cursor/mcp.json" dest="$HOME/.cursor/mcp.json"
+  [[ -f "$src" ]] || return 0
+  if $DRY_RUN; then
+    echo "   [dry-run] Would merge $src into $dest"
+    return 0
+  fi
+  python3 - "$src" "$dest" <<'PYEOF'
+import json, os, sys, tempfile
+src, dest = sys.argv[1], sys.argv[2]
+repo = json.load(open(src))
+live = json.load(open(dest)) if os.path.exists(dest) else {}
+servers = dict(live.get("mcpServers", {}))
+servers.update(repo.get("mcpServers", {}))
+kept = len(servers) - len(repo.get("mcpServers", {}))
+merged = dict(live)
+merged.update(repo)
+merged["mcpServers"] = servers
+mode = os.stat(dest).st_mode & 0o777 if os.path.exists(dest) else 0o644
+fd, tmp = tempfile.mkstemp(dir=os.path.dirname(dest), prefix=".mcp.json.")
+with os.fdopen(fd, "w") as f:
+    json.dump(merged, f, indent=2)
+    f.write("\n")
+os.chmod(tmp, mode)
+os.replace(tmp, dest)
+print("   Merged mcp.json: %d server(s) from the repo, %d kept from live" % (len(servers) - kept, kept))
+PYEOF
 }
 
 # --- Verification ---

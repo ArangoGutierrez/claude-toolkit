@@ -3,7 +3,11 @@
 set -uo pipefail
 SCRIPT="$(cd "$(dirname "$0")" && pwd)/graphify-sync-repo.sh"
 fails=0
-tmproot="$(mktemp -d)"; trap 'rm -rf "$tmproot"' EXIT
+# A failed mktemp left tmproot empty, so the fixture builder ran git init,
+# add, commit and checkout -b in the caller's checkout (2026-07-19 and
+# 2026-12-13). Stop instead.
+tmproot="$(mktemp -d)" || { echo "FAIL: mktemp -d failed"; exit 1; }
+trap 'rm -rf "$tmproot"' EXIT
 pass(){ echo "ok: $1"; }
 fail(){ echo "FAIL: $1"; fails=$((fails+1)); }
 

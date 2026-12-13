@@ -1031,15 +1031,24 @@ check).
 Once a graph exists, query it instead of grepping raw source:
 
 ```bash
-graphify query "<question>"      # scoped subgraph for a question (cheapest entry point)
+# Cheapest first: exact lookups by name
+graphify def NAME                # where NAME is defined (file:line)
+graphify callers NAME            # call sites into NAME
+graphify callees NAME            # call sites out of NAME
+graphify importers FILE          # files that import it
+graphify tests NAME              # test files that exercise NAME
+graphify outline FILE            # the file's symbols with line numbers
+graphify affected "<symbol>"     # what a change to a symbol would impact
+# Open questions
+graphify query "<question>"      # scoped subgraph for a question
 graphify explain "<symbol/concept>"  # a node and its neighbors, in plain language
 graphify path "<A>" "<B>"        # how two symbols connect
-graphify affected "<symbol>"     # what a change to a symbol would impact
 ```
 
-Read `graphify-out/GRAPH_REPORT.md` only when you need a broad architecture
-overview — for anything scoped, the `query`/`explain`/`path`/`affected`
-commands above are cheaper.
+From a folder that holds several repos, each with its own graph, pass one
+with `--graph <repo>/graphify-out/graph.json`. Read
+`graphify-out/GRAPH_REPORT.md` only when you need a broad architecture
+overview: for anything scoped, the commands above are cheaper.
 
 ## How the toolkit wires it in
 
@@ -1051,8 +1060,9 @@ commands above are cheaper.
   agent to query the graph first, before grepping or reading raw source.
 - **`.claude/hooks/graphify-graph-hint.sh`** — a `SessionStart` hook that
   reminds the agent to query the graph before a raw-source search, so the
-  reminder lands ahead of the first search rather than racing it. It is a
-  silent no-op in any repo without a graph.
+  reminder lands ahead of the first search rather than racing it. In a folder
+  without a graph whose direct subfolders have one, it names their `--graph`
+  paths instead. It is a silent no-op when neither exists.
 
 ## Keep the graph fresh
 

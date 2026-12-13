@@ -36,8 +36,8 @@ run() { # $1=CLAUDE_PROJECT_DIR ("" unsets it) $2=cwd $3=payload -> stdout; sets
 ok()   { echo "ok: $1"; }
 bad()  { echo "FAIL: $1"; fails=$((fails+1)); }
 empty()       { if [ -n "$2" ]; then bad "$1 (expected silent, got: $2)"; else ok "$1"; fi; }
-contains()    { if printf '%s' "$2" | grep -qF "$3"; then ok "$1"; else bad "$1 (missing '$3' in: $2)"; fi; }
-notcontains() { if printf '%s' "$2" | grep -qF "$3"; then bad "$1 (forbidden '$3' present in: $2)"; else ok "$1"; fi; }
+contains()    { if grep -qF -- "$3" <<<"$2"; then ok "$1"; else bad "$1 (missing '$3' in: $2)"; fi; }
+notcontains() { if grep -qF -- "$3" <<<"$2"; then bad "$1 (forbidden '$3' present in: $2)"; else ok "$1"; fi; }
 startswith()  { case "$2" in "$3"*) ok "$1" ;; *) bad "$1 (expected prefix '$3', got: $2)" ;; esac; }
 rc_is()       { if [ "$rc" -eq "$2" ]; then ok "$1"; else bad "$1 (rc=$rc, want $2)"; fi; }
 
@@ -79,5 +79,31 @@ empty "empty payload, PWD without graph -> silent" "$out"
 rc_is "empty payload -> rc 0" 0
 out="$(run "" "$repo" "")"
 contains "empty payload, PWD with graph -> emits" "$out" "graphify query"
+
+# 6) The hint names the cheap lookups first, not only query/explain/path:
+#    graphify's own help calls def/callers/outline far cheaper than query.
+out="$(run "$repo" "$norepo" "$SS_START")"
+contains "hint names graphify def"      "$out" "graphify def NAME"
+contains "hint names graphify callers"  "$out" "graphify callers NAME"
+contains "hint names graphify outline"  "$out" "graphify outline FILE"
+contains "hint names graphify affected" "$out" "graphify affected"
+
+# 7) A folder that holds several repos: no graph of its own, two subfolders
+#    with one, one without, and a graph two levels down that is not listed.
+meta="$tmproot/meta"
+mkdir -p "$meta/alpha/graphify-out" "$meta/beta/graphify-out" "$meta/plain/deep/graphify-out"
+echo '{}' > "$meta/alpha/graphify-out/graph.json"
+echo '{}' > "$meta/beta/graphify-out/graph.json"
+echo '{}' > "$meta/plain/deep/graphify-out/graph.json"
+out="$(run "$meta" "$norepo" "$SS_START")"
+rc_is "meta folder -> rc 0" 0
+contains "meta folder names alpha's graph" "$out" "--graph alpha/graphify-out/graph.json"
+contains "meta folder names beta's graph"  "$out" "--graph beta/graphify-out/graph.json"
+contains "meta folder keeps the command list" "$out" "graphify def NAME"
+notcontains "meta folder skips a graph two levels down" "$out" "deep/graphify-out"
+
+# 8) A folder with its own graph keeps the plain hint, even with subgraphs.
+mkdir -p "$repo/sub/graphify-out"; echo '{}' > "$repo/sub/graphify-out/graph.json"
+notcontains "own graph wins over subfolder graphs" "$(run "$repo" "$norepo" "$SS_START")" "sub/graphify-out"
 
 echo "---"; if [ "$fails" -eq 0 ]; then echo "ALL PASS"; else echo "$fails FAILED"; exit 1; fi

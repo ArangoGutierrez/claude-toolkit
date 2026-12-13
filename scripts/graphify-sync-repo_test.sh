@@ -142,4 +142,13 @@ after9=$(cd "$tmproot/f9" && git rev-parse agents-workbench)
 case "$line" in *rebase:SKIP:op-in-progress*) pass "T9 status SKIP:op-in-progress";; *) fail "T9 expected SKIP:op-in-progress ($line)";; esac
 [ "$before9" = "$after9" ] && pass "T9 AW SHA unchanged (no rebase attempted)" || fail "T9 AW rewritten!"
 
+# T10: graphify's dated snapshots are pruned to the newest 3 after the refresh,
+#      and the one-line status on stdout stays one line.
+make_fork f10
+for d in 2026-08-03 2026-09-27 2026-10-18 2026-11-30 2026-12-02; do mkdir -p "$tmproot/f10/graphify-out/$d"; done
+line="$(bash "$SCRIPT" "$tmproot/f10" 2>/dev/null)"
+left10="$(cd "$tmproot/f10/graphify-out" && ls -1d 20* | tr '\n' ' ')"
+[ "$left10" = "2026-10-18 2026-11-30 2026-12-02 " ] && pass "T10 newest 3 snapshots kept" || fail "T10 snapshots left: $left10"
+[ "$(printf '%s\n' "$line" | wc -l | tr -d ' ')" = "1" ] && pass "T10 status still one line" || fail "T10 status: $line"
+
 echo "---"; if [ "$fails" -eq 0 ]; then echo "ALL PASS"; else echo "$fails FAILED"; exit 1; fi

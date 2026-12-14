@@ -70,6 +70,11 @@ BACKUP_EXCLUDES=(
 # removed them (7.6 GB on 2026-12-03). DOTFILES_BACKUP_KEEP overrides; 0 keeps all.
 BACKUP_KEEP="${DOTFILES_BACKUP_KEEP:-10}"
 
+# The tar that writes the backup; the tests point DOTFILES_BACKUP_TAR at a stub.
+# GNU tar (Linux) and bsdtar (macOS) give exit 1 different meanings, so
+# do_backup reads its --version to tell them apart.
+BACKUP_TAR="${DOTFILES_BACKUP_TAR:-/usr/bin/tar}"
+
 CURSOR_EXCLUDES=(
   .git/
   .DS_Store
@@ -267,16 +272,36 @@ do_backup() {
     return
   fi
 
-  local tar_exclude_args=()
+  local gnu_tar=false
+  case "$("$BACKUP_TAR" --version 2>/dev/null || true)" in
+    *"GNU tar"*) gnu_tar=true ;;
+  esac
+
+  local tar_opts=()
+  # Live sessions change files under ~/.claude while tar reads them, and GNU tar
+  # prints one line per such file. bsdtar rejects this flag.
+  if $gnu_tar; then
+    tar_opts+=(--warning=no-file-changed)
+  fi
   for pattern in "${BACKUP_EXCLUDES[@]}"; do
-    tar_exclude_args+=(--exclude "$pattern")
+    tar_opts+=(--exclude "$pattern")
   done
 
   echo ">> Backing up to $tarball"
   if $DRY_RUN; then
     echo "   [dry-run] Would create tarball of: ${tar_args[*]} (excluding: ${BACKUP_EXCLUDES[*]})"
   else
-    (cd "$HOME" && /usr/bin/tar czf "$tarball" "${tar_exclude_args[@]}" "${tar_args[@]}")
+    # -C, not a cd: a failed cd returns 1, which would pass for GNU tar's 1.
+    local rc=0
+    "$BACKUP_TAR" czf "$tarball" -C "$HOME" "${tar_opts[@]}" "${tar_args[@]}" || rc=$?
+    if [[ $rc -eq 1 ]] && $gnu_tar; then
+      # GNU tar's 1 means "some files differ": they changed while it read them,
+      # and the archive is still written. bsdtar's 1, and any other code, is an error.
+      echo "   WARNING: files changed while tar read them (GNU tar exit 1); the archive is written, changed files may be partial" >&2
+    elif [[ $rc -ne 0 ]]; then
+      echo "ERROR: backup failed: tar exited $rc; nothing deployed (--force skips the backup)" >&2
+      exit "$rc"
+    fi
     echo "   Backup created: $tarball"
   fi
   prune_backups "$backup_dir"

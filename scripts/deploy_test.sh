@@ -262,5 +262,67 @@ rc=0; HOME="$TMP/m4/home" bash "$TMP/m4/repo/scripts/deploy.sh" --force --cursor
 check_rc "M: deploy with no live file exits 0" 0 "$rc"
 check_eq "M: no live file gets the repo copy" "a=repo-a b=repo-b" "$(servers "$TMP/m4/home/.cursor/mcp.json")"
 
+# ── Case BT: tar's exit status decides whether the deploy goes on ──
+# GNU tar exits 1 when a file changes while it reads it, and still writes the
+# archive. On a Linux host with many live sessions under ~/.claude that aborted
+# every deploy. bsdtar exits 1 on a real error such as an unreadable file, so
+# exit 1 is benign for GNU tar only. A stub stands in for each flavour: it logs
+# its arguments, writes the archive and exits <rc>.
+GNU_BANNER='tar (GNU tar) 1.35'
+BSD_BANNER='bsdtar 3.5.3 - libarchive 3.7.4 zlib/1.2.12 liblzma/5.4.3 bz2lib/1.0.8'
+make_tar_stub() { # <path> <version-banner> <rc>
+  cat > "$1" <<EOF
+#!/usr/bin/env bash
+if [ "\$1" = --version ]; then echo '$2'; exit 0; fi
+printf '%s\n' "\$@" > '$1.args'
+: > "\$2"
+echo 'tar: stub exit $3' >&2
+exit $3
+EOF
+  chmod +x "$1"
+}
+run_backup_with() { # <case> <version-banner> <rc>: claude deploy with backup through a stub tar; prints rc
+  local d="$TMP/$1" rc=0
+  make_fixture "$1"
+  make_tar_stub "$d/tar" "$2" "$3"
+  HOME="$d/home" DOTFILES_BACKUP_TAR="$d/tar" bash "$d/repo/scripts/deploy.sh" --claude-only > "$TMP/$1.out" 2>&1 || rc=$?
+  echo "$rc"
+}
+deployed() { [ -e "$TMP/$1/home/.claude/CLAUDE.md" ] && echo yes || echo no; }
+tar_got() { grep -qxF -e "$2" "$TMP/$1/tar.args" && echo yes || echo no; } # <case> <arg>
+
+rc=$(run_backup_with bt1 "$GNU_BANNER" 1)
+check_rc  "BT: GNU tar exit 1 lets the deploy go on" 0 "$rc"
+check_has "BT: GNU tar exit 1 warns" "WARNING: files changed while tar read them" "$TMP/bt1.out"
+check_eq  "BT: GNU tar exit 1 still deploys" yes "$(deployed bt1)"
+check_eq  "BT: GNU tar gets --warning=no-file-changed" yes "$(tar_got bt1 --warning=no-file-changed)"
+
+rc=$(run_backup_with bt2 "$GNU_BANNER" 2)
+check_rc  "BT: GNU tar exit 2 aborts the deploy" 2 "$rc"
+check_has "BT: GNU tar exit 2 names the failure" "ERROR: backup failed: tar exited 2" "$TMP/bt2.out"
+check_eq  "BT: GNU tar exit 2 deploys nothing" no "$(deployed bt2)"
+
+rc=$(run_backup_with bt3 "$BSD_BANNER" 1)
+check_rc    "BT: bsdtar exit 1 aborts the deploy" 1 "$rc"
+check_has   "BT: bsdtar exit 1 names the failure" "ERROR: backup failed: tar exited 1" "$TMP/bt3.out"
+check_lacks "BT: bsdtar exit 1 does not warn as benign" "WARNING: files changed while tar read them" "$TMP/bt3.out"
+check_eq    "BT: bsdtar exit 1 deploys nothing" no "$(deployed bt3)"
+check_eq    "BT: bsdtar never gets the GNU-only flag" no "$(tar_got bt3 --warning=no-file-changed)"
+
+# The host's own tar on a real error, an unreadable file: bsdtar exits 1 and
+# GNU tar exits 2, so on a Mac this catches exit 1 tolerated for any flavour.
+make_fixture bt4
+echo secret > "$TMP/bt4/home/.claude/unreadable"
+chmod 000 "$TMP/bt4/home/.claude/unreadable"
+if [ -r "$TMP/bt4/home/.claude/unreadable" ]; then
+  echo "SKIP: BT: an unreadable file is readable here (root?)"
+else
+  rc=0; HOME="$TMP/bt4/home" bash "$TMP/bt4/repo/scripts/deploy.sh" --claude-only > "$TMP/bt4.out" 2>&1 || rc=$?
+  check_eq  "BT: the host tar's real error aborts the deploy" yes "$([ "$rc" -ne 0 ] && echo yes || echo no)"
+  check_has "BT: the host tar's real error names the failure" "ERROR: backup failed: tar exited" "$TMP/bt4.out"
+  check_eq  "BT: the host tar's real error deploys nothing" no "$(deployed bt4)"
+fi
+chmod 600 "$TMP/bt4/home/.claude/unreadable"
+
 echo "==== Results: $pass passed, $fail failed ===="
 [ "$fail" -eq 0 ]

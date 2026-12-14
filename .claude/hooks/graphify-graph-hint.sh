@@ -3,8 +3,9 @@
 # clear and compact).
 #
 # When the current project has a Graphify code graph (graphify-out/graph.json), print a
-# reminder to orient via `graphify query` before grepping or reading raw source. A silent
-# no-op in any repo without a graph. Fully generic and shareable — no project specifics.
+# reminder to orient via the graph before grepping or reading raw source, cheap lookups
+# first. A folder without a graph whose direct subfolders have one (a checkout of several
+# repos) gets their `--graph` paths instead. A silent no-op when neither exists.
 #
 # Why SessionStart and not PreToolUse: this was registered on the "Bash" and "Read|Glob|Grep"
 # matchers, so it forked on nearly every tool call — about 23 ms each even after its
@@ -31,11 +32,27 @@ if [ -z "$proj" ] && [ -n "$payload" ]; then
 fi
 proj="${proj:-$PWD}"
 
-# Guard: no graph -> silent no-op.
-[ -f "$proj/graphify-out/graph.json" ] || exit 0
+# The lookups graphify's own help calls far cheaper than query come first.
+# shellcheck disable=SC2016 # the backticks are literal text for the model
+commands='Cheapest first: `graphify def NAME` (where it is defined), `graphify callers NAME` and `graphify callees NAME`, `graphify importers FILE`, `graphify tests NAME`, `graphify outline FILE`, and `graphify affected "X"` for what a change would hit. For open questions: `graphify query "<question>"` (scoped subgraph), `graphify explain "<concept>"`, or `graphify path "<A>" "<B>"`. Read GRAPH_REPORT.md only for broad architecture review. Then search/read raw files for specifics. Applies to subagents too.'
 
-cat <<'EOF'
-graphify: a code knowledge graph exists (graphify-out/graph.json). Before grepping/reading raw source to understand this codebase, orient first with `graphify query "<question>"` (scoped subgraph), `graphify explain "<concept>"`, or `graphify path "<A>" "<B>"`. Read graphify-out/GRAPH_REPORT.md only for broad architecture review. Then search/read raw files for specifics. Applies to subagents too.
-EOF
+if [ -f "$proj/graphify-out/graph.json" ]; then
+  printf 'graphify: a code knowledge graph exists (graphify-out/graph.json). Before grepping/reading raw source to understand this codebase, orient with it. %s\n' "$commands"
+  exit 0
+fi
+
+# A folder that only holds repos (a meta checkout) has no graph of its own, while
+# the repos one level down do. Name those, so a session opened here queries them
+# instead of finding nothing. One level only: deeper scans cost startup time.
+subs=""
+for g in "$proj"/*/graphify-out/graph.json; do
+  [ -f "$g" ] || continue
+  rel="${g#"$proj"/}"
+  subs="${subs:+$subs, }\`--graph $rel\`"
+done
+[ -n "$subs" ] || exit 0
+
+# shellcheck disable=SC2016 # literal backticks again
+printf 'graphify: this folder has no code graph of its own, but subfolders do. From here, pass one with %s (for example `graphify query "<question>" --graph %s`), or work inside that subfolder. Before grepping/reading raw source, orient with the graph. %s\n' "$subs" "${rel}" "$commands"
 
 exit 0

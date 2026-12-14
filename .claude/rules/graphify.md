@@ -6,11 +6,20 @@ the codebase. The graph is a compact map of symbols and their relationships, so
 querying it first is far cheaper than blind full-text search on large repos.
 
 ## Use the graph first
-- `graphify query "<question>"` — scoped subgraph for a question (cheapest entry point).
-- `graphify explain "<symbol/concept>"` — a node and its neighbors, in plain language.
-- `graphify path "<A>" "<B>"` — how two symbols connect.
-- `graphify affected "<symbol>"` — what a change to a symbol would impact.
+Cheapest first, exact lookups by name:
+- `graphify def NAME`: where NAME is defined (file:line).
+- `graphify callers NAME` and `graphify callees NAME`: call sites into and out of NAME.
+- `graphify importers FILE`, `graphify tests NAME`, `graphify outline FILE`.
+- `graphify affected "<symbol>"`: what a change to a symbol would impact.
+
+For open questions:
+- `graphify query "<question>"`: scoped subgraph for a question.
+- `graphify explain "<symbol/concept>"`: a node and its neighbors, in plain language.
+- `graphify path "<A>" "<B>"`: how two symbols connect.
 - Read `graphify-out/GRAPH_REPORT.md` only for a broad architecture overview.
+
+From a folder that holds several repos, pass a graph with
+`--graph <repo>/graphify-out/graph.json`.
 
 Then grep/read raw files for the specifics the graph points you to. This applies
 to subagents too.

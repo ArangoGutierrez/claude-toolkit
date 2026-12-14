@@ -231,5 +231,36 @@ rc=0; HOME="$TMP/bk4/home" DOTFILES_BACKUP_KEEP=0 bash "$TMP/bk4/repo/scripts/de
 check_rc "BK: keep=0 exits 0" 0 "$rc"
 check_eq "BK: keep=0 deletes nothing" 6 "$(backups "$TMP/bk4/home" | wc -l | tr -d ' ')"
 
+# ── Case M: a Cursor deploy merges mcp.json instead of replacing it ──
+# Cursor and other tools add servers to the live file, and a whole-file copy
+# dropped them. The repo's servers win by name, live-only servers stay;
+# --delete keeps the old replace.
+seed_mcp() { # <fixture-dir>: repo has a, b; live has b (stale), c
+  mkdir -p "$1/repo/.cursor" "$1/home/.cursor"
+  echo '{"mcpServers":{"a":{"command":"repo-a"},"b":{"command":"repo-b"}}}' > "$1/repo/.cursor/mcp.json"
+  echo '{"mcpServers":{"b":{"command":"live-b"},"c":{"url":"https://live-c"}}}' > "$1/home/.cursor/mcp.json"
+}
+servers() { python3 -c 'import json,sys; s=json.load(open(sys.argv[1]))["mcpServers"]; print(" ".join(k + "=" + (v.get("command") or v.get("url")) for k,v in sorted(s.items())))' "$1"; }
+
+make_fixture m1; seed_mcp "$TMP/m1"
+rc=0; HOME="$TMP/m1/home" bash "$TMP/m1/repo/scripts/deploy.sh" --force --cursor-only > "$TMP/m1.out" 2>&1 || rc=$?
+check_rc "M: cursor deploy exits 0" 0 "$rc"
+check_eq "M: repo servers win by name, live-only servers stay" "a=repo-a b=repo-b c=https://live-c" "$(servers "$TMP/m1/home/.cursor/mcp.json")"
+
+make_fixture m2; seed_mcp "$TMP/m2"
+rc=0; HOME="$TMP/m2/home" bash "$TMP/m2/repo/scripts/deploy.sh" --force --cursor-only --delete > "$TMP/m2.out" 2>&1 || rc=$?
+check_rc "M: --delete deploy exits 0" 0 "$rc"
+check_eq "M: --delete replaces the file with the repo copy" "a=repo-a b=repo-b" "$(servers "$TMP/m2/home/.cursor/mcp.json")"
+
+make_fixture m3; seed_mcp "$TMP/m3"
+rc=0; HOME="$TMP/m3/home" bash "$TMP/m3/repo/scripts/deploy.sh" --force --cursor-only --dry-run > "$TMP/m3.out" 2>&1 || rc=$?
+check_rc "M: dry-run exits 0" 0 "$rc"
+check_eq "M: dry-run leaves the live file alone" "b=live-b c=https://live-c" "$(servers "$TMP/m3/home/.cursor/mcp.json")"
+
+make_fixture m4; seed_mcp "$TMP/m4"; rm "$TMP/m4/home/.cursor/mcp.json"
+rc=0; HOME="$TMP/m4/home" bash "$TMP/m4/repo/scripts/deploy.sh" --force --cursor-only > "$TMP/m4.out" 2>&1 || rc=$?
+check_rc "M: deploy with no live file exits 0" 0 "$rc"
+check_eq "M: no live file gets the repo copy" "a=repo-a b=repo-b" "$(servers "$TMP/m4/home/.cursor/mcp.json")"
+
 echo "==== Results: $pass passed, $fail failed ===="
 [ "$fail" -eq 0 ]

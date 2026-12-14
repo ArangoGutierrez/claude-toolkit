@@ -95,6 +95,11 @@ These scripts automate refreshing graphs over time so they don't go stale:
   itself conflicted and was aborted, restoring the branch and the WIP
   exactly as they were). The fleet driver flags both `CLEAN:WIP-STASHED`
   and `CONFLICT` repos as needing manual attention.
+- **`scripts/graphify-prune-snapshots.sh`**: graphify copies a curated or
+  LLM-labeled graph into a dated `graphify-out/YYYY-MM-DD/` folder before
+  overwriting it and never deletes those folders. The per-repo worker runs
+  this after each refresh to keep the newest `GRAPHIFY_KEEP_SNAPSHOTS`
+  (default 3). Run it by hand on any `graphify-out` folder to prune now.
 
 ## Trust boundary
 

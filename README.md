@@ -79,7 +79,7 @@ A timestamped backup is created automatically before any files are overwritten.
 > there). This prevents toolkit deploys from clobbering local registrations.
 
 **Layering a private repo on top?** `deploy.sh` can treat a second repo as the
-owner of the `.claude/` paths it tracks, and honour the paths that repo
+owner of the `.claude/` and `.cursor/` paths it tracks, and honour the paths that repo
 deliberately deletes — a deletion the toolkit would otherwise restore on the
 next deploy. See [Overlay repos](docs/deployment.md#overlay-repos).
 

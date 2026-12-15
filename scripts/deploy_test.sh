@@ -144,7 +144,7 @@ write_deletions "$TMP/j/overlay" "docs/deployment.md"
 rc=$(run_deploy "$TMP/j" "$TMP/j.out")
 check_rc     "J: out-of-scope entry aborts rc=4" 4 "$rc"
 check_has    "J: abort names the manifest" "ERROR: overlay deletion manifest" "$TMP/j.out"
-check_has    "J: abort quotes the offending entry" "entry must start with '.claude/': 'docs/deployment.md'" "$TMP/j.out"
+check_has    "J: abort quotes the offending entry" "entry must start with '.claude/' or '.cursor/': 'docs/deployment.md'" "$TMP/j.out"
 check_absent "J: aborted deploy transfers nothing" "rules/toolkit-only.md" "$TMP/j.out"
 
 # ── Case K: parent traversal → fail-closed abort ──
@@ -261,6 +261,112 @@ make_fixture m4; seed_mcp "$TMP/m4"; rm "$TMP/m4/home/.cursor/mcp.json"
 rc=0; HOME="$TMP/m4/home" bash "$TMP/m4/repo/scripts/deploy.sh" --force --cursor-only > "$TMP/m4.out" 2>&1 || rc=$?
 check_rc "M: deploy with no live file exits 0" 0 "$rc"
 check_eq "M: no live file gets the repo copy" "a=repo-a b=repo-b" "$(servers "$TMP/m4/home/.cursor/mcp.json")"
+
+# ── Case CU: the overlay owns its tracked .cursor paths too ──
+# Only .claude paths were excluded, so a toolkit deploy replaced the overlay's
+# Cursor hooks, hooks.json and schemas with the toolkit's copies, and they stayed
+# replaced until the overlay deployed again.
+make_cursor_fixture() { # <name>: make_fixture plus a toolkit .cursor tree and a live overlay-deployed one
+  local d="$TMP/$1"
+  make_fixture "$1"
+  mkdir -p "$d/repo/.cursor/hooks" "$d/repo/.cursor/rules" "$d/home/.cursor/hooks"
+  # Sizes differ from the live copies: equal size and mtime pass rsync's quick
+  # check, which would hide a missing exclusion.
+  echo '{"from":"the toolkit"}' > "$d/repo/.cursor/hooks.json"
+  echo 'format from the toolkit' > "$d/repo/.cursor/hooks/format.sh"
+  echo 'toolkit generic'    > "$d/repo/.cursor/rules/generic.mdc"
+  echo 'toolkit only'       > "$d/repo/.cursor/rules/toolkit-only.mdc"
+  echo '{"from":"overlay"}' > "$d/home/.cursor/hooks.json"
+  echo 'overlay format'     > "$d/home/.cursor/hooks/format.sh"
+  echo 'overlay only'       > "$d/home/.cursor/hooks/overlay-only.sh"
+}
+make_cursor_overlay() { # <dir>: make_overlay plus tracked .cursor paths, one the toolkit lacks
+  local o="$1"
+  make_overlay "$o"
+  mkdir -p "$o/.cursor/hooks"
+  echo '{"from":"overlay"}' > "$o/.cursor/hooks.json"
+  echo 'overlay format'     > "$o/.cursor/hooks/format.sh"
+  echo 'overlay only'       > "$o/.cursor/hooks/overlay-only.sh"
+  git -C "$o" add .cursor
+}
+point_at() { printf '%s\n' "$2" > "$TMP/$1/repo/scripts/deploy-overlay.local"; } # <case> <overlay-dir>
+live() { cat "$TMP/$1/home/.cursor/$2" 2>/dev/null || echo MISSING; } # <case> <path under .cursor>
+
+make_cursor_fixture cu1; make_cursor_overlay "$TMP/cu1/overlay"; point_at cu1 "$TMP/cu1/overlay"
+rc=0; HOME="$TMP/cu1/home" bash "$TMP/cu1/repo/scripts/deploy.sh" --dry-run --force --cursor-only > "$TMP/cu1.out" 2>&1 || rc=$?
+check_rc     "CU: cursor dry-run with an overlay exits 0" 0 "$rc"
+check_absent "CU: overlay-owned hooks.json excluded" "hooks.json" "$TMP/cu1.out"
+check_absent "CU: overlay-owned hooks/format.sh excluded" "hooks/format.sh" "$TMP/cu1.out"
+check_has    "CU: non-overlay Cursor file still transfers" "rules/generic.mdc" "$TMP/cu1.out"
+check_has    "CU: .cursor exclusion count reported" "overlay: excluding 3 overlay-owned paths in .cursor/" "$TMP/cu1.out"
+check_absent "CU: a cursor-only deploy does not report .claude exclusions" "paths in .claude/" "$TMP/cu1.out"
+
+make_cursor_fixture cu2; make_cursor_overlay "$TMP/cu2/overlay"; point_at cu2 "$TMP/cu2/overlay"
+rc=0; HOME="$TMP/cu2/home" bash "$TMP/cu2/repo/scripts/deploy.sh" --force --cursor-only > "$TMP/cu2.out" 2>&1 || rc=$?
+check_rc "CU: cursor deploy with an overlay exits 0" 0 "$rc"
+check_eq "CU: live overlay hooks.json survives" '{"from":"overlay"}' "$(live cu2 hooks.json)"
+check_eq "CU: live overlay hooks/format.sh survives" 'overlay format' "$(live cu2 hooks/format.sh)"
+check_eq "CU: toolkit-only Cursor file deploys" 'toolkit only' "$(live cu2 rules/toolkit-only.mdc)"
+
+make_cursor_fixture cu3; make_cursor_overlay "$TMP/cu3/overlay"; point_at cu3 "$TMP/cu3/overlay"
+rc=0; HOME="$TMP/cu3/home" bash "$TMP/cu3/repo/scripts/deploy.sh" --force --cursor-only --delete > "$TMP/cu3.out" 2>&1 || rc=$?
+check_rc "CU: --delete cursor deploy with an overlay exits 0" 0 "$rc"
+check_eq "CU: --delete keeps an overlay-owned file the toolkit lacks" 'overlay only' "$(live cu3 hooks/overlay-only.sh)"
+check_eq "CU: --delete keeps the overlay hooks.json" '{"from":"overlay"}' "$(live cu3 hooks.json)"
+
+# The pointer is read for a cursor-only deploy too, so a broken one still aborts.
+make_cursor_fixture cu4; point_at cu4 "$TMP/cu4/does-not-exist"
+rc=0; HOME="$TMP/cu4/home" bash "$TMP/cu4/repo/scripts/deploy.sh" --dry-run --force --cursor-only > "$TMP/cu4.out" 2>&1 || rc=$?
+check_rc     "CU: cursor-only deploy with a missing overlay aborts rc=4" 4 "$rc"
+check_absent "CU: aborted cursor deploy transfers nothing" "rules/generic.mdc" "$TMP/cu4.out"
+
+# A claude-only deploy names only the .claude count.
+make_cursor_fixture cu5; make_cursor_overlay "$TMP/cu5/overlay"; point_at cu5 "$TMP/cu5/overlay"
+rc=$(run_deploy "$TMP/cu5" "$TMP/cu5.out")
+check_rc     "CU: claude-only deploy with a cursor overlay exits 0" 0 "$rc"
+check_has    "CU: claude-only deploy reports the .claude count" "overlay: excluding 2 overlay-owned paths in .claude/" "$TMP/cu5.out"
+check_absent "CU: claude-only deploy does not report .cursor exclusions" "paths in .cursor/" "$TMP/cu5.out"
+
+# ── Case MO: an overlay that tracks mcp.json owns it: no copy, no merge ──
+# The merge lets a repo server replace a live one of the same name, so a toolkit
+# server would override the overlay's until the overlay deployed again.
+make_mcp_overlay() { # <case>: seed_mcp, plus an overlay that tracks .cursor/mcp.json
+  make_fixture "$1"; seed_mcp "$TMP/$1"; make_overlay "$TMP/$1/overlay"
+  mkdir -p "$TMP/$1/overlay/.cursor"; echo '{"mcpServers":{}}' > "$TMP/$1/overlay/.cursor/mcp.json"
+  git -C "$TMP/$1/overlay" add .cursor; point_at "$1" "$TMP/$1/overlay"
+}
+make_mcp_overlay mo1
+rc=0; HOME="$TMP/mo1/home" bash "$TMP/mo1/repo/scripts/deploy.sh" --force --cursor-only > "$TMP/mo1.out" 2>&1 || rc=$?
+check_rc  "MO: cursor deploy with an overlay-owned mcp.json exits 0" 0 "$rc"
+check_eq  "MO: overlay-owned mcp.json is not merged" "b=live-b c=https://live-c" "$(servers "$TMP/mo1/home/.cursor/mcp.json")"
+check_has "MO: the skipped merge is reported" "mcp.json is overlay-owned; not merged" "$TMP/mo1.out"
+
+make_mcp_overlay mo2
+rc=0; HOME="$TMP/mo2/home" bash "$TMP/mo2/repo/scripts/deploy.sh" --force --cursor-only --delete > "$TMP/mo2.out" 2>&1 || rc=$?
+check_rc "MO: --delete deploy with an overlay-owned mcp.json exits 0" 0 "$rc"
+check_eq "MO: --delete does not replace an overlay-owned mcp.json" "b=live-b c=https://live-c" "$(servers "$TMP/mo2/home/.cursor/mcp.json")"
+
+# ── Case CD: the deletion manifest takes .cursor entries ──
+make_cursor_fixture cd1; make_overlay "$TMP/cd1/overlay"; point_at cd1 "$TMP/cd1/overlay"
+write_deletions "$TMP/cd1/overlay" ".cursor/rules/toolkit-only.mdc"
+rc=0; HOME="$TMP/cd1/home" bash "$TMP/cd1/repo/scripts/deploy.sh" --dry-run --force --cursor-only > "$TMP/cd1.out" 2>&1 || rc=$?
+check_rc     "CD: .cursor deletion entry exits 0" 0 "$rc"
+check_absent "CD: declared .cursor deletion is excluded" "toolkit-only.mdc" "$TMP/cd1.out"
+check_has    "CD: undeclared Cursor file still transfers" "rules/generic.mdc" "$TMP/cd1.out"
+check_has    "CD: .cursor deletion is counted" "overlay: honouring 1 declared deletion" "$TMP/cd1.out"
+
+# The same entry must not shadow a .claude path of the same name.
+make_cursor_fixture cd2; make_overlay "$TMP/cd2/overlay"; point_at cd2 "$TMP/cd2/overlay"
+write_deletions "$TMP/cd2/overlay" ".cursor/generic-only.md"
+rc=$(run_deploy "$TMP/cd2" "$TMP/cd2.out")
+check_rc  "CD: claude deploy with a .cursor deletion exits 0" 0 "$rc"
+check_has "CD: a .cursor entry does not exclude the .claude file of the same name" ">f+++++++ generic-only.md" "$TMP/cd2.out"
+
+make_cursor_fixture cd3; make_cursor_overlay "$TMP/cd3/overlay"; point_at cd3 "$TMP/cd3/overlay"
+write_deletions "$TMP/cd3/overlay" ".cursor/hooks.json"
+rc=0; HOME="$TMP/cd3/home" bash "$TMP/cd3/repo/scripts/deploy.sh" --dry-run --force --cursor-only > "$TMP/cd3.out" 2>&1 || rc=$?
+check_rc  "CD: still-tracked .cursor entry exits 0" 0 "$rc"
+check_has "CD: still-tracked .cursor entry warns by name" "WARNING: overlay deletion manifest lists a still-tracked path: .cursor/hooks.json" "$TMP/cd3.out"
 
 # ── Case BT: tar's exit status decides whether the deploy goes on ──
 # GNU tar exits 1 when a file changes while it reads it, and still writes the

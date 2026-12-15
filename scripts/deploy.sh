@@ -92,10 +92,10 @@ CURSOR_EXCLUDES=(
   skills/
 )
 
-# --- Overlay exclusions (a local overlay repo owns its tracked .claude paths) ---
+# --- Overlay exclusions (a local overlay repo owns its tracked .claude and .cursor paths) ---
 # scripts/deploy-overlay.local (untracked; see .gitignore) holds ONE line: the
-# absolute path of a sibling repo whose tracked .claude/ paths must never be
-# deployed from THIS repo (the overlay owns them). The exclusion set is
+# absolute path of a sibling repo whose tracked .claude/ and .cursor/ paths must
+# never be deployed from THIS repo (the overlay owns them). The exclusion set is
 # computed LIVE from the overlay's git index at deploy time — never a
 # snapshot. Fail-closed: a configured-but-unresolvable overlay aborts the
 # deploy (exit 4); an absent pointer is a no-op (upstream-only installs).
@@ -106,8 +106,9 @@ CURSOR_EXCLUDES=(
 # it means in a manifest at its root ($OVERLAY_DELETIONS_MANIFEST) — versioned
 # in the overlay beside the deletions it describes, never machine-local state.
 OVERLAY_DELETIONS_MANIFEST=".claude-deploy-deletions"
-OVERLAY_EXCLUDE_FILE=""
-trap 'rm -f "${OVERLAY_EXCLUDE_FILE:-}"' EXIT
+OVERLAY_EXCLUDE_FILE=""        # rsync patterns for .claude/
+OVERLAY_CURSOR_EXCLUDE_FILE="" # rsync patterns for .cursor/
+trap 'rm -f "${OVERLAY_EXCLUDE_FILE:-}" "${OVERLAY_CURSOR_EXCLUDE_FILE:-}"' EXIT
 
 build_overlay_excludes() {
   local pointer="$SCRIPT_DIR/deploy-overlay.local"
@@ -118,19 +119,31 @@ build_overlay_excludes() {
     echo "ERROR: overlay pointer $pointer names a missing directory: '$overlay_repo'" >&2
     exit 4
   fi
+  # An overlay must track something under .claude/; .cursor/ paths are optional.
+  # Line checks on $listing use [[ ]] patterns: macOS /bin/bash 3.2 writes a
+  # here-string to a temp file, which a sandbox can refuse.
   local listing
-  if ! listing="$(git -C "$overlay_repo" ls-files '.claude/*' 2>/dev/null)" || [[ -z "$listing" ]]; then
-    echo "ERROR: overlay repo $overlay_repo: 'git ls-files .claude/*' failed or returned nothing — refusing to deploy over overlay-owned paths" >&2
+  listing="$(git -C "$overlay_repo" ls-files -- '.claude/*' '.cursor/*' 2>/dev/null)" || listing=""
+  if [[ $'\n'"$listing" != *$'\n'.claude/* ]]; then
+    echo "ERROR: overlay repo $overlay_repo: 'git ls-files .claude/*' failed or returned nothing; refusing to deploy over overlay-owned paths" >&2
     exit 4
   fi
   OVERLAY_EXCLUDE_FILE="$(mktemp "${TMPDIR:-/tmp}/deploy-overlay.XXXXXX")"
-  # Anchor every pattern at the transfer root (leading /): an unanchored
-  # rsync pattern matches at ANY depth and would over-exclude same-named
-  # deeper files (e.g. /rules/x.md must not shadow team/rules/x.md).
-  printf '%s\n' "$listing" | sed -e 's|^\.claude/|/|' > "$OVERLAY_EXCLUDE_FILE"
+  OVERLAY_CURSOR_EXCLUDE_FILE="$(mktemp "${TMPDIR:-/tmp}/deploy-overlay-cursor.XXXXXX")"
+  # Each tree gets its own list, anchored at that tree's transfer root (leading
+  # /): an unanchored rsync pattern matches at ANY depth and would over-exclude
+  # same-named deeper files (e.g. /rules/x.md must not shadow team/rules/x.md).
+  printf '%s\n' "$listing" | sed -n -e 's|^\.claude/|/|p' > "$OVERLAY_EXCLUDE_FILE"
+  printf '%s\n' "$listing" | sed -n -e 's|^\.cursor/|/|p' > "$OVERLAY_CURSOR_EXCLUDE_FILE"
   local n
-  n="$(wc -l < "$OVERLAY_EXCLUDE_FILE" | tr -d ' ')"
-  echo ">> overlay: excluding $n overlay-owned paths (from $overlay_repo)"
+  if ! $CURSOR_ONLY; then
+    n="$(wc -l < "$OVERLAY_EXCLUDE_FILE" | tr -d ' ')"
+    echo ">> overlay: excluding $n overlay-owned paths in .claude/ (from $overlay_repo)"
+  fi
+  if ! $CLAUDE_ONLY; then
+    n="$(wc -l < "$OVERLAY_CURSOR_EXCLUDE_FILE" | tr -d ' ')"
+    echo ">> overlay: excluding $n overlay-owned paths in .cursor/ (from $overlay_repo)"
+  fi
   append_overlay_deletions "$overlay_repo" "$listing"
 }
 
@@ -138,32 +151,36 @@ build_overlay_excludes() {
 # one repo-relative path per line; blank lines and lines whose first non-space
 # character is '#' are ignored (gitignore's comment rule, so a '#' inside a
 # filename is never mistaken for one). Entries must name a path under .claude/
-# and must not traverse upward — an exclude list that reaches arbitrary paths
-# would silently shadow unrelated files, so a bad entry aborts fail-closed.
+# or .cursor/ and must not traverse upward: an exclude list that reaches
+# arbitrary paths would silently shadow unrelated files, so a bad entry aborts
+# fail-closed. Each entry goes to its own tree's exclude file.
 append_overlay_deletions() {
   local overlay_repo="$1" listing="$2"
   local manifest="$overlay_repo/$OVERLAY_DELETIONS_MANIFEST"
   [[ -f "$manifest" ]] || return 0
-  local line entry declared=0
+  local line entry exclude_file declared=0
   # `|| [[ -n "$line" ]]` so a final line without a trailing newline still counts.
   while IFS= read -r line || [[ -n "$line" ]]; do
     entry="$(printf '%s' "$line" | sed -e 's/^[[:space:]]*//' -e 's/[[:space:]]*$//')"
     [[ -z "$entry" || "${entry:0:1}" == "#" ]] && continue
-    if [[ "$entry" != .claude/?* ]]; then
-      echo "ERROR: overlay deletion manifest $manifest: entry must start with '.claude/': '$entry'" >&2
-      exit 4
-    fi
+    case "$entry" in
+      .claude/?*) exclude_file="$OVERLAY_EXCLUDE_FILE" ;;
+      .cursor/?*) exclude_file="$OVERLAY_CURSOR_EXCLUDE_FILE" ;;
+      *)
+        echo "ERROR: overlay deletion manifest $manifest: entry must start with '.claude/' or '.cursor/': '$entry'" >&2
+        exit 4 ;;
+    esac
     case "/$entry/" in
       */../*)
         echo "ERROR: overlay deletion manifest $manifest: entry must not contain '..': '$entry'" >&2
         exit 4 ;;
     esac
-    if printf '%s\n' "$listing" | grep -qxF "$entry"; then
+    if [[ $'\n'"$listing"$'\n' == *$'\n'"$entry"$'\n'* ]]; then
       echo "WARNING: overlay deletion manifest lists a still-tracked path: $entry" >&2
     fi
     # Same leading-slash anchoring the tracked paths get: an unanchored rsync
     # pattern matches at ANY depth and would over-exclude same-named files.
-    printf '%s\n' "${entry#.claude}" >> "$OVERLAY_EXCLUDE_FILE"
+    printf '/%s\n' "${entry#*/}" >> "$exclude_file"
     declared=$((declared + 1))
   done < "$manifest"
   if [[ $declared -gt 0 ]]; then
@@ -375,11 +392,26 @@ deploy_cursor() {
   for pattern in "${CURSOR_EXCLUDES[@]}"; do
     exclude_args+=(--exclude "$pattern")
   done
+  if [[ -n "$OVERLAY_CURSOR_EXCLUDE_FILE" ]]; then
+    exclude_args+=(--exclude-from "$OVERLAY_CURSOR_EXCLUDE_FILE")
+  fi
   # mcp.json is merged below; --delete still copies the repo file whole.
   $DELETE || exclude_args+=(--exclude /mcp.json)
 
   run_rsync "$src" "$dest" "${exclude_args[@]}"
-  $DELETE || merge_cursor_mcp
+  if overlay_owns_cursor_mcp; then
+    # The merge lets a repo server replace the live one of the same name, so
+    # merging here would override the overlay's server until it deploys again.
+    echo "   mcp.json is overlay-owned; not merged"
+  elif ! $DELETE; then
+    merge_cursor_mcp
+  fi
+}
+
+# True when the overlay tracks .cursor/mcp.json or declares it deleted. Its
+# exclude pattern keeps rsync off the file; this keeps the merge off it too.
+overlay_owns_cursor_mcp() {
+  [[ -n "$OVERLAY_CURSOR_EXCLUDE_FILE" ]] && grep -qxF /mcp.json "$OVERLAY_CURSOR_EXCLUDE_FILE"
 }
 
 # Cursor and other tools add servers to the live mcp.json, and a whole-file
@@ -497,9 +529,9 @@ fi
 echo ""
 
 do_backup
+build_overlay_excludes
 
 if ! $CURSOR_ONLY; then
-  build_overlay_excludes
   deploy_claude
 fi
 if ! $CLAUDE_ONLY; then

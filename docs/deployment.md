@@ -49,7 +49,9 @@ roll back if needed.
 
 `~/.cursor/mcp.json` is merged, not copied: a server in the repo file replaces the live
 server of the same name, and a server only the live file has (one Cursor or another tool
-added) stays. With `--delete`, the repo file replaces the live one whole.
+added) stays. With `--delete`, the repo file replaces the live one whole. An overlay repo
+that tracks `mcp.json` owns it, and the deploy leaves it alone; see
+[Overlay repos](#overlay-repos).
 
 After the sync completes, the script runs a verification pass that checks:
 
@@ -105,19 +107,33 @@ one. `deploy.sh` must not overwrite the files that repo owns. Point it at the ov
 with `scripts/deploy-overlay.local`, a single line holding the overlay repo's absolute
 path. That file is machine-local and gitignored.
 
-Every `.claude/` path the overlay **tracks** is then excluded from the deploy. The
-exclusion set is computed live from the overlay's git index on each run, never from a
-stored snapshot. It fails closed: a pointer naming a directory that is missing, or that
-is not a git repo, aborts the deploy with exit code `4` rather than deploying over
-overlay-owned paths. With no pointer file, none of this applies.
+Every `.claude/` and `.cursor/` path the overlay **tracks** is then excluded from the
+deploy of that tree, `--cursor-only` deploys included. With `--delete`, an excluded path
+is also never deleted from `~/`, even when this repo lacks it. The exclusion set is
+computed live from the overlay's git index on each run, never from a stored snapshot. It
+fails closed: a pointer naming a directory that is missing, that is not a git repo, or
+whose repo tracks nothing under `.claude/`, aborts the deploy with exit code `4` rather
+than deploying over overlay-owned paths. Tracking nothing under `.cursor/` is fine. With
+no pointer file, none of this applies.
+
+`.cursor/mcp.json` follows the same rule. The deploy normally merges that file instead of
+copying it (see [deploy.sh](#deploysh)), and the merge lets a server in this repo's file
+replace the live server of the same name. When the overlay tracks `mcp.json`, this repo
+neither copies nor merges it, so it cannot override the overlay's servers; the overlay's
+own deploy merges its copy. The output says so:
+
+```text
+   mcp.json is overlay-owned; not merged
+```
 
 #### Declaring deletions
 
 Tracking cannot express a deletion, and that gap is a trap worth understanding.
 
 An overlay file is excluded *because the overlay tracks it*. Delete that file from the
-overlay and it stops being tracked, so it stops being excluded — and the next deploy
-writes this repo's copy back into `~/.claude/`. **The deletion silently undoes itself.**
+overlay and it stops being tracked, so it stops being excluded, and the next deploy
+writes this repo's copy back into `~/.claude/` or `~/.cursor/`. **The deletion silently
+undoes itself.**
 
 To make a deletion stick, list it in a manifest at the overlay repo's root, named:
 
@@ -131,6 +147,7 @@ One repo-relative path per line:
 # Paths this overlay deliberately removes. The toolkit must not restore them.
 .claude/agents/doc-writer.md
 .claude/rules/report-style.md
+.cursor/hooks/format.sh
 ```
 
 | Case | Behaviour |
@@ -140,13 +157,14 @@ One repo-relative path per line:
 | Blank line | Ignored |
 | `#` as the first non-blank character | The whole line is a comment. This is gitignore's rule, so a `#` inside a filename is never mistaken for one |
 | Whitespace around an entry | Trimmed |
-| Entry not starting with `.claude/` | Aborts with exit `4`. A manifest that can exclude arbitrary paths is a footgun |
+| Entry not starting with `.claude/` or `.cursor/` | Aborts with exit `4`. A manifest that can exclude arbitrary paths is a footgun |
 | Entry containing a `..` segment | Aborts with exit `4` |
 | Entry the overlay still tracks | Warns on stderr, then excludes it anyway. Either the entry is redundant or the deletion was never actually made |
 
 Entries are anchored at the transfer root the same way tracked paths are, so
 `.claude/rules/report-style.md` excludes exactly that file and not a same-named file
-somewhere deeper.
+somewhere deeper. An entry applies to its own tree only: `.cursor/hooks/format.sh` never
+excludes `.claude/hooks/format.sh`.
 
 The manifest lives in the overlay repo on purpose. It is versioned in the same commit
 as the deletion it describes, so the two cannot drift apart. A list kept next to the
@@ -155,15 +173,17 @@ which is the failure this feature exists to prevent. `deploy.sh` reads the worki
 copy, so a manifest edit takes effect immediately; commit it so other machines get it
 too.
 
-Deploy output reports the two sources on separate lines, so the tracked-path count
-keeps its original meaning:
+Deploy output reports tracked paths per tree and declared deletions on a line of their
+own. A `--claude-only` or `--cursor-only` deploy prints only its own tree's count:
 
 ```text
->> overlay: excluding 34 overlay-owned paths (from /path/to/overlay)
+>> overlay: excluding 34 overlay-owned paths in .claude/ (from /path/to/overlay)
+>> overlay: excluding 102 overlay-owned paths in .cursor/ (from /path/to/overlay)
 >> overlay: honouring 2 declared deletion(s) (from /path/to/overlay/.claude-deploy-deletions)
 ```
 
-The second line appears only when the manifest contributes at least one entry.
+The deletions line appears only when the manifest contributes at least one entry, and
+counts the entries for both trees.
 
 ---
 

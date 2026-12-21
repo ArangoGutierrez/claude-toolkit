@@ -672,13 +672,19 @@ const INLINE_SEVERITIES = new Set(['must-fix', 'should-fix'])
 const toVerify = survivors.filter((f) => INLINE_SEVERITIES.has(f.severity))
 let refutedCount = 0
 if (toVerify.length) {
-  const verdicts = await parallel(toVerify.map((f) => () =>
+  // Pair each verdict with its finding through the INDEX the thunk returns,
+  // never through an object that came back out of parallel(): the Workflow
+  // runtime hands those back as copies, so flagging one marked the copy and a
+  // refuted finding still posted. Bounds-check it, the same defence Reconcile
+  // uses below.
+  const verdicts = await parallel(toVerify.map((f, i) => () =>
     agent(refutePrompt(f), {
       label: `verify:${f.file}:${f.line}`, phase: 'Verify', schema: VERDICT_SCHEMA, model: 'opus',
-    }).then((v) => ({ f, v }))))
+    }).then((v) => ({ i, v }))))
   for (const entry of verdicts) {
-    if (!entry) continue
-    const { f, v } = entry
+    if (!entry || !Number.isInteger(entry.i) || entry.i < 0 || entry.i >= toVerify.length) continue
+    const f = toVerify[entry.i]
+    const v = entry.v
     // A dead refuter keeps the finding. Fail-open is deliberate: an agent that
     // died proves nothing about the finding, and silently deleting real
     // findings on infrastructure failure is the worse of the two errors. The

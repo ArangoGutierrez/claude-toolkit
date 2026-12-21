@@ -430,5 +430,44 @@ else
 fi
 chmod 600 "$TMP/bt4/home/.claude/unreadable"
 
+# ── Case VH: the hook check flags scripts, not their documentation ──
+# The check counted every non-executable file in a hooks dir, so the toolkit's
+# .claude/hooks/README.md ended every deploy with "1 issue(s) found". Hooks are
+# scripts that settings.json and hooks.json run by path; a Markdown file is
+# never run. The files go through the repo so rsync carries their modes, as
+# in a real deploy.
+add_hook_file() { # <case> <name> <mode>: a file in the fixture repo's .claude/hooks
+  local h="$TMP/$1/repo/.claude/hooks"
+  mkdir -p "$h"
+  case "$2" in
+    *.md) echo '# Hooks' ;;
+    *)    printf '#!/bin/bash\n' ;;
+  esac > "$h/$2"
+  chmod "$3" "$h/$2"
+}
+run_verify() { # <case>: claude deploy with no backup, so verify runs; prints rc
+  local rc=0
+  echo '{}' > "$TMP/$1/home/.claude/settings.json"
+  HOME="$TMP/$1/home" bash "$TMP/$1/repo/scripts/deploy.sh" --force --claude-only > "$TMP/$1.out" 2>&1 || rc=$?
+  echo "$rc"
+}
+
+make_fixture vh1
+add_hook_file vh1 guard.sh 755
+add_hook_file vh1 README.md 644
+rc=$(run_verify vh1)
+check_rc     "VH: deploy with a hooks README exits 0" 0 "$rc"
+check_has    "VH: an executable hook passes" "hooks/guard.sh (executable)" "$TMP/vh1.out"
+check_absent "VH: a README in a hooks dir is not flagged" "README.md (not executable)" "$TMP/vh1.out"
+check_has    "VH: a README alone leaves the checks clean" "All checks passed." "$TMP/vh1.out"
+
+make_fixture vh2
+add_hook_file vh2 guard.sh 644
+add_hook_file vh2 README.md 644
+rc=$(run_verify vh2)
+check_rc  "VH: deploy with a broken hook exits 0" 0 "$rc"
+check_has "VH: a .sh hook without its exec bit is still flagged" "hooks/guard.sh (not executable)" "$TMP/vh2.out"
+check_has "VH: only the broken hook is counted" "1 issue(s) found." "$TMP/vh2.out"
+
 echo "==== Results: $pass passed, $fail failed ===="
 [ "$fail" -eq 0 ]

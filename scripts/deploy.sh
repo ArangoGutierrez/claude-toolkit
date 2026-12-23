@@ -471,7 +471,9 @@ verify() {
     fi
   done
 
-  # Check hooks are executable
+  # Check hooks are executable. settings.json and hooks.json run each hook by
+  # path, so every file needs the exec bit except Markdown docs (*.md, such as
+  # README.md), which are never run. Any other file type is still checked.
   local hook_dirs=()
   if ! $CURSOR_ONLY && [[ -d "$HOME/.claude/hooks" ]]; then
     hook_dirs+=("$HOME/.claude/hooks")
@@ -488,7 +490,7 @@ verify() {
         echo "   WARN $hook (not executable)"
         errors=$((errors + 1))
       fi
-    done < <(/usr/bin/find "$hdir" -type f -print0 2>/dev/null)
+    done < <(/usr/bin/find "$hdir" -type f ! -name '*.md' -print0 2>/dev/null)
   done
 
   # Validate JSON files

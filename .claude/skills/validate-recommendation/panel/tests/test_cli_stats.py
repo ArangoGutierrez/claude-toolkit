@@ -177,3 +177,17 @@ def test_stats_defaults_to_the_home_decisions_log(tmp_path, capsys, monkeypatch)
     lines = _rows_of(capsys.readouterr().out)
     assert [ln.split()[0] for ln in lines] == ["da", "pe", "qa"]
     assert lines[0].endswith("OK")
+
+
+def test_stats_leave_out_rows_tagged_with_another_source(tmp_path, capsys):
+    """Another tool's panel can write to the same file; its votes are not
+    this panel's health. Catches them being counted."""
+    from panel.cli import main
+
+    rows = [_row([("da", "HOLD")])] * 2 + [{**_row([("da", "OVERTURN")]), "source": "other-panel"}]
+    log = _write_log(tmp_path / "d.jsonl", rows)
+    assert main(["stats", "--jsonl", str(log), "--min-n", "1"]) == 0
+    assert _rows_of(capsys.readouterr().out) == [
+        "  da             n=2     overturns=0     dissent-rate=  0.0%  UNHEALTHY",
+        "  (left out 1 decision(s) tagged with another source)",
+    ]

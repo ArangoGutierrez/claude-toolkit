@@ -238,3 +238,51 @@ def test_cli_aggregate_unwritable_telemetry_stderr_warns_stdout_clean(tmp_path, 
     directive = json.loads(captured.out.strip())  # stdout still parses as the JSON directive
     assert directive["verdict"] == "HOLD"
     assert "[panel-telemetry] WARNING: decision record dropped" in captured.err
+
+
+# ---- joining a row to the question the user answered ----
+
+def _question(tmp_path, question="Which store?"):
+    p = tmp_path / "question.json"
+    p.write_text(json.dumps({
+        "question": question, "recommended_label": "Option A (Recommended)", "reasoning": "r",
+        "options": [{"label": "Option A (Recommended)", "description": "a"},
+                    {"label": "Option B", "description": "b"}]}))
+    return p
+
+
+def test_the_question_digest_can_be_rebuilt_from_a_transcript(decisions_log, tmp_path):
+    """sha256 of [question, sorted casefolded marker-free labels], written out
+    here so a change to the recipe breaks matching loudly, not silently."""
+    import hashlib
+    vdir = tmp_path / "v"
+    _write_verdict(vdir, "da-test", "HOLD", "Fine.", "n/a")
+    aggregate(str(_hold_config(tmp_path)), str(vdir), "Option A (Recommended)",
+              question_file=str(_question(tmp_path)))
+    expected = hashlib.sha256(b'["Which store?", ["option a", "option b"]]').hexdigest()
+    assert _read_records(decisions_log)[0]["question_digest"] == expected
+
+
+def test_the_question_digest_is_null_without_a_readable_question(decisions_log, tmp_path):
+    vdir = tmp_path / "v"
+    _write_verdict(vdir, "da-test", "HOLD", "Fine.", "n/a")
+    aggregate(str(_hold_config(tmp_path)), str(vdir), "Option A (Recommended)")
+    assert _read_records(decisions_log)[0]["question_digest"] is None
+
+
+def test_the_row_falls_back_to_claude_codes_own_session_id(decisions_log, tmp_path, monkeypatch):
+    monkeypatch.delenv("CLAUDE_SESSION_ID", raising=False)
+    monkeypatch.setenv("CLAUDE_CODE_SESSION_ID", "uuid-from-claude-code")
+    vdir = tmp_path / "v"
+    _write_verdict(vdir, "da-test", "HOLD", "Fine.", "n/a")
+    aggregate(str(_hold_config(tmp_path)), str(vdir), "Option A (Recommended)")
+    assert _read_records(decisions_log)[0]["session"] == "uuid-from-claude-code"
+
+
+def test_the_config_can_tag_its_rows_with_a_source(decisions_log, tmp_path):
+    cfg = _hold_config(tmp_path)
+    cfg.write_text(cfg.read_text() + "telemetry:\n  jsonl: null\n  source: other-panel\n")
+    vdir = tmp_path / "v"
+    _write_verdict(vdir, "da-test", "HOLD", "Fine.", "n/a")
+    aggregate(str(cfg), str(vdir), "Option A (Recommended)")
+    assert _read_records(decisions_log)[0]["source"] == "other-panel"

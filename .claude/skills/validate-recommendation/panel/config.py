@@ -91,6 +91,10 @@ class ReBrainstorm:
 class Telemetry:
     jsonl: str = "~/.claude/panel/decisions.jsonl"
     otel_endpoint: str | None = None
+    # Tags every row. Set only by a different panel writing to the same file
+    # (one run from another agent CLI, say), so its votes stay out of this
+    # panel's statistics.
+    source: str | None = None
 
 
 @dataclass
@@ -272,6 +276,7 @@ def load_config(path: str | Path) -> Config:
     telemetry = Telemetry(
         jsonl=tel_raw.get("jsonl", "~/.claude/panel/decisions.jsonl"),
         otel_endpoint=tel_raw.get("otel_endpoint"),
+        source=tel_raw.get("source"),
     )
 
     return Config(

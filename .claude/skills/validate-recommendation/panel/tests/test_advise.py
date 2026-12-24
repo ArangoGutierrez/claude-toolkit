@@ -42,6 +42,8 @@ def env(tmp_path):
     e = dict(os.environ)
     e.update(CLAUDE_PANEL_CODEX_BIN=str(exe), PYTHONDONTWRITEBYTECODE="1",
              CLAUDE_PANEL="on")
+    e.pop("CLAUDE_SESSION_ID", None)
+    e.pop("CLAUDE_CODE_SESSION_ID", None)
     return e
 
 
@@ -118,3 +120,5 @@ def test_advise_records_the_decision_as_advisory(tmp_path, env):
     rows = [json.loads(line) for line in log.read_text().splitlines()]
     assert rows[-1]["verdict"] == "HOLD"
     assert rows[-1]["action"] == "advisory"
+    # the hook input's session id, not "unknown": nothing exports it to advise
+    assert rows[-1]["session"] == "s-1"

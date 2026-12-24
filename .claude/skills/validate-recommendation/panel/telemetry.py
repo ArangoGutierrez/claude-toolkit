@@ -13,8 +13,17 @@ Record schema (v=1):
     v                     : schema version (1)
     event                 : "decision"
     ts                    : UTC ISO-8601, e.g. "2026-07-09T12:34:56Z"
-    session               : $CLAUDE_SESSION_ID or "unknown"
+    session               : the Claude Code session id, "unknown" when nothing
+                            supplies one. Rows from older versions can hold a
+                            parent process id instead
+    source                : optional; the config's `telemetry.source`, set by a
+                            panel other than this one that shares the file
     question_id           : optional canonical id; null until a caller threads one
+    question_digest       : sha256 of the JSON [question, sorted casefolded
+                            option labels without the marker]; null when the
+                            question is unreadable. Recompute it from the
+                            AskUserQuestion call in a transcript to match a
+                            vote with what the user chose
     recommended_label     : the option the panel reviewed
     verdict               : HOLD | SOFT-DISSENT | HARD-DISSENT | ERROR
     rationale_gate_passed : true | false | null
@@ -40,6 +49,13 @@ from typing import Any
 SCHEMA_VERSION = 1
 DEFAULT_JSONL = "~/.claude/panel/decisions.jsonl"
 ENV_OVERRIDE = "CLAUDE_PANEL_DECISIONS_JSONL"
+
+
+def session_id() -> str:
+    """The session a panel process works for: $CLAUDE_SESSION_ID when a caller
+    exported one, else the id Claude Code gives every Bash call."""
+    return (os.environ.get("CLAUDE_SESSION_ID")
+            or os.environ.get("CLAUDE_CODE_SESSION_ID") or "unknown")
 
 
 def resolve_jsonl_path(configured: str | None = None) -> Path:

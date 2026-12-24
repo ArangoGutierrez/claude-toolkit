@@ -19,7 +19,7 @@ from panel.prompt import strip_marker
 from panel.severity import decide, ParsedVerdict
 from panel.verdict import parse_verdict_file
 from panel.trace import log_verdict
-from panel.telemetry import append_decision
+from panel.telemetry import append_decision, session_id
 from panel.veto import SIGNAL_FILENAME, apply_veto, question_digest_from_payload, read_signal
 from panel.stakes import Stakes, action as stakes_action, classify
 
@@ -32,6 +32,7 @@ def aggregate(
     veto_signal: str | None = None,
     question_file: str | None = None,
     action_override: str | None = None,
+    session: str | None = None,
 ) -> str:
     """Build the JSON directive from per-panelist verdict files.
 
@@ -50,6 +51,9 @@ def aggregate(
     <verdicts_dir>/veto.signal); it is deleted after it is read. When
     `question_file` (the build-prompt payload) is given, a signal scored
     for a different question is ignored as stale.
+
+    `session` names the session for telemetry when the environment does not
+    (`panel advise` runs detached and knows it only from the hook input).
     """
     cfg = load_config(config_path)
     enabled = [p for p in cfg.panelists if p.enabled]
@@ -90,7 +94,8 @@ def aggregate(
         signal = read_signal(signal_path)
         _consume(signal_path)
         if question_file:
-            expected = _expected_digest(question_file)
+            # an unreadable question matches no signal: unverifiable means stale
+            expected = _question_digest(question_file) or "unverifiable"
     directive, veto_record = apply_veto(
         directive, signal, recommended_label, cfg.veto, expected_digest=expected,
     )
@@ -99,9 +104,11 @@ def aggregate(
         directive.verdict, stakes.level, os.environ.get("CLAUDE_PANEL", "on"))
     # action and stakes go first: log_verdict keeps only 160 characters.
     log_verdict(directive.verdict,
-                f"action={act} stakes={stakes.level} {_trace_line(directive, veto_record)}")
+                f"action={act} stakes={stakes.level} {_trace_line(directive, veto_record)}",
+                session=session)
     _record_decision(cfg, directive, recommended_label, question_id, veto_record,
-                     stakes=stakes, act=act)
+                     stakes=stakes, act=act, session=session,
+                     digest=_question_digest(question_file))
 
     payload = _to_serializable_dict(directive)
     payload.update(stakes=stakes.level, stakes_reason=stakes.reason, action=act)
@@ -166,7 +173,7 @@ def _map_blinded_choice(v, recommended_label: str, labels: list[str] | None = No
 def _record_decision(
     cfg, directive, recommended_label: str, question_id: str | None,
     veto_record: dict | None = None, stakes: Stakes | None = None,
-    act: str | None = None,
+    act: str | None = None, session: str | None = None, digest: str | None = None,
 ) -> None:
     """Append one decision row to decisions.jsonl. Best-effort.
 
@@ -178,8 +185,9 @@ def _record_decision(
     try:
         record = {
             "event": "decision",
-            "session": os.environ.get("CLAUDE_SESSION_ID", "unknown"),
+            "session": session or session_id(),
             "question_id": question_id,
+            "question_digest": digest,
             "recommended_label": recommended_label,
             "verdict": directive.verdict,
             "rationale_gate_passed": directive.rationale_gate_passed,
@@ -188,6 +196,8 @@ def _record_decision(
                 for p in directive.panelists
             ],
         }
+        if cfg.telemetry.source:
+            record["source"] = cfg.telemetry.source
         if veto_record is not None:
             record["veto"] = veto_record
         if stakes is not None:
@@ -235,14 +245,15 @@ def _consume(path: Path) -> None:
         pass
 
 
-def _expected_digest(question_file: str) -> str:
-    """Digest of the question being aggregated. If the payload cannot be
-    read, return a value no signal can match: unverifiable means stale."""
+def _question_digest(question_file: str | None) -> str | None:
+    """Digest of the question being aggregated, or None if it is unreadable."""
+    if not question_file:
+        return None
     try:
         payload = json.loads(Path(question_file).expanduser().read_text(encoding="utf-8"))
         return question_digest_from_payload(payload)
-    except Exception:  # noqa: BLE001 - the veto is advisory; never break aggregate
-        return "unverifiable"
+    except Exception:  # noqa: BLE001 - veto and telemetry only; never break aggregate
+        return None
 
 
 def _question_stakes(question_file: str | None) -> Stakes:

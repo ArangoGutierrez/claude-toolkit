@@ -272,7 +272,9 @@ def main(argv: list[str] | None = None) -> int:
     if args.cmd == "stats":
         from panel.stats import load_rows, panelist_dissent_rates, health_flags
         jsonl = args.jsonl or (Path.home() / ".claude" / "panel" / "decisions.jsonl")
-        rates = panelist_dissent_rates(load_rows(jsonl))
+        rows = load_rows(jsonl)
+        own = [r for r in rows if not r.get("source")]
+        rates = panelist_dissent_rates(own)
         flags = health_flags(rates, min_n=args.min_n)
         if not rates:
             print("no decisions recorded yet")
@@ -283,6 +285,8 @@ def main(argv: list[str] | None = None) -> int:
                 f"  {pid:<14} n={s['n']:<5} overturns={s['overturns']:<5} "
                 f"dissent-rate={s['dissent_rate'] * 100:5.1f}%  {flags[pid]}"
             )
+        if len(own) < len(rows):
+            print(f"  (left out {len(rows) - len(own)} decision(s) tagged with another source)")
         return 0
 
     if args.cmd == "veto-score":

@@ -11,6 +11,8 @@ import sys
 from datetime import datetime, timezone
 from pathlib import Path
 
+from panel.telemetry import session_id
+
 DEFAULT_TRACE_LOG = Path.home() / ".claude" / "debug" / "panel-trace.log"
 
 # Process-global: trace is high-frequency, so a dropped write warns at most
@@ -47,7 +49,7 @@ def _resolve_log_path() -> Path:
     return DEFAULT_TRACE_LOG
 
 
-def log_verdict(outcome: str, detail: str) -> None:
+def log_verdict(outcome: str, detail: str, session: str | None = None) -> None:
     """Append one verdict line to the trace log.
 
     Failures are silently swallowed — telemetry must never block the
@@ -61,7 +63,7 @@ def log_verdict(outcome: str, detail: str) -> None:
         return
 
     ts = datetime.now(timezone.utc).strftime("%Y-%m-%dT%H:%M:%SZ")
-    sid = os.environ.get("CLAUDE_SESSION_ID", "unknown")
+    sid = session or session_id()
     # Sanitize detail to a single line, cap length so logs stay greppable.
     safe_detail = detail.replace("\n", " ").replace("\r", " ")[:160]
     line = f'[{ts}] event=verdict session={sid} outcome={outcome} detail="{safe_detail}"\n'

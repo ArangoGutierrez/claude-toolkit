@@ -7,6 +7,14 @@ SCRIPT="$(cd "$(dirname "$0")" && pwd)/graphify-bootstrap.sh"
 fails=0
 tmproot="$(mktemp -d)"; trap 'rm -rf "$tmproot"' EXIT
 
+# graphify-bootstrap.sh ends by installing refresh hooks into the GLOBAL git
+# hooks folder, so without a folder of its own this test edits the real hooks of
+# whoever runs it. HOME is a throwaway too: a call that still escapes lands
+# there, and check 9 sees it.
+export GRAPHIFY_HOOKS_DIR="$tmproot/git-hooks"
+export HOME="$tmproot/home" GIT_CONFIG_GLOBAL=/dev/null
+mkdir -p "$HOME"
+
 fakebin="$tmproot/bin"; mkdir -p "$fakebin"
 export GRAPHIFY_CALLS="$tmproot/calls.log"
 cat > "$fakebin/graphify" <<'FAKE'
@@ -99,5 +107,9 @@ printf '%s' "$warnout" | grep -qiF 'come from vendored paths' && pass "warns on 
 cp2="$tmproot/cleanproj"; mkdir -p "$cp2"; ( cd "$cp2" && git init -q )
 cleanout="$(PATH="$fakebin:$PATH" bash "$SCRIPT" "$cp2" 2>&1)"
 printf '%s' "$cleanout" | grep -qiF 'come from vendored paths' && fail "false warning on clean graph" || pass "no warning on clean graph"
+
+# 9) nothing above wrote into HOME, where the global git hooks folder is.
+left="$(find "$tmproot/home" -type f)"
+{ [ "$HOME" = "$tmproot/home" ] && [ -z "$left" ]; } && pass "global git hooks untouched" || fail "wrote into HOME ($HOME): $left"
 
 echo "---"; if [ "$fails" -eq 0 ]; then echo "ALL PASS"; else echo "$fails FAILED"; exit 1; fi

@@ -3,15 +3,26 @@
 ## What
 
 The validate-recommendation panel reviews every `AskUserQuestion` whose option
-labels carry `(Recommended)`. While the user is away, a `PreToolUse` hook
-fires the panel skill, which dispatches N configured panelists and produces
-one verdict: **HOLD**, **SOFT-DISSENT**, **HARD-DISSENT** or **ERROR** (a
-panelist failed to respond usefully). The verdict and the question's stakes
-pick the action: only a `[reversible]` fork the panel holds (or soft-dissents
-on, with the objection noted) proceeds without the user; every other fork
-is re-asked with the panel's review. While the user is present the question
-goes straight to them and the panel runs as background advice. The panel's
-composition is entirely driven by one file, `config.yml`.
+labels carry `(Recommended)`. While the user is away (no input for
+`CLAUDE_PANEL_AWAY_AFTER` seconds, 600 by default), a `PreToolUse` hook fires
+the panel skill, which dispatches N configured panelists and produces one
+verdict: **HOLD**, **SOFT-DISSENT**, **HARD-DISSENT** or **ERROR** (too few
+panelists gave a usable answer). The verdict and the question's stakes pick
+the action:
+
+- A reversible fork proceeds without the user on HOLD, and on SOFT-DISSENT
+  with the objection noted. A fork is reversible when its question text starts
+  with `[reversible]` and neither the question nor an option names an outward
+  verb such as push, merge or deploy.
+- Every other fork, every HARD-DISSENT, and every fork under
+  `CLAUDE_PANEL=advise` is re-asked with the panel's review attached.
+- ERROR always re-asks the original question.
+
+While the user is present the question goes straight to them and the panel
+runs as background advice. A Claude desktop-app session on Linux cannot
+measure presence, so there the panel runs first only when every question in
+the call is marked and starts with `[reversible]`. The panel's composition is
+entirely driven by one file, `config.yml`.
 
 At the wire level an unblinded panelist emits HOLD or OVERTURN (see the worked
 example) and a blinded one emits a CHOICE, which the aggregator maps onto the

@@ -13,13 +13,13 @@ review.
 2. If any option label contains `(Recommended)` (and not
    `Panel-flagged`), the hook reads how long the user has been idle (see
    [Presence and background advice](#presence-and-background-advice)).
-   - **Present** (idle under `CLAUDE_PANEL_AWAY_AFTER` seconds), or
-     `CLAUDE_PANEL=advise`: the hook exits 0, so the question goes straight
-     to the user, and starts `panel advise` detached in the background.
+   - **Present** (idle under `CLAUDE_PANEL_AWAY_AFTER` seconds): the hook
+     exits 0, so the question goes straight to the user, and starts
+     `panel advise` detached in the background.
    - **Away**, or the idle time cannot be read: the hook writes the tool
      input to a session state file and exits 2 (block) with a stderr
      message instructing Claude to invoke this skill. This is the gating
-     path.
+     path, and `CLAUDE_PANEL=advise` takes it too.
 3. SKILL.md dispatches enabled panelists from `~/.claude/panel/config.yml`
    in parallel. For each panelist:
    - External backends (`nat-*`, `codex-cli`, `http-classifier`): run by
@@ -95,6 +95,10 @@ the user. The directive and each `decisions.jsonl` row carry `stakes`,
 `stakes_reason` (`tagged`, `untagged`, `keyword:<word>` or `no_question`)
 and `action`; the trace verdict detail starts with `action=<action>
 stakes=<level>`.
+
+Tag a fork `[reversible]` when undoing the choice later is cheap and nothing
+leaves the machine. Untagged forks fail safe: the panel still reviews them,
+but the user decides.
 
 ### Optional veto on HOLD auto-takes
 
@@ -248,7 +252,7 @@ To reduce cost: `CLAUDE_PANEL=off` bypasses the panel entirely.
 .claude/
 ├── hooks/
 │   ├── validate-recommendation.sh       (PreToolUse hook; deploys to ~/.claude/hooks/)
-│   ├── validate-recommendation_test.sh  (hook tests; 33 cases)
+│   ├── validate-recommendation_test.sh  (hook tests)
 │   ├── panel-advice-surface.sh          (PostToolUse hook; surfaces background advice)
 │   └── panel-advice-surface_test.sh     (hook tests)
 └── skills/validate-recommendation/
@@ -266,7 +270,7 @@ To reduce cost: `CLAUDE_PANEL=off` bypasses the panel entirely.
     │   ├── stakes.py             (stakes of a question; verdict-to-action table)
     │   ├── veto.py               (blinded HTTP-classifier veto on HOLD; score + apply)
     │   ├── cli.py                (CLI for manual debugging)
-    │   └── tests/                (pytest suite; 454 cases)
+    │   └── tests/                (pytest suite)
     ├── personas/                 (per-role persona files for config-driven dispatch)
     │   ├── da.md
     │   ├── pe.md
@@ -291,8 +295,9 @@ Expected: no failures. The interpreter needs `pytest`, `pyyaml`,
 `pydantic`, so without them the dispatch tests fail on import. Point `CLAUDE_PANEL_TRACE_LOG` at a
 scratch file, or some tests append verdict lines to the live trace log.
 `test_veto.py` binds local sockets, so a sandbox that denies them fails
-those tests. The suite covers the severity decision tree, stakes, the
-veto, the JSON aggregator, config parsing, dispatch routing, and CLI
+those tests. CI runs the same command from the checkout, with `PYTHONPATH` set
+to the checkout's `.claude`. The suite covers the severity decision tree,
+stakes, the veto, the JSON aggregator, config parsing, dispatch routing, and CLI
 wiring.
 
 ## E2E smoke test (post-install)
@@ -467,8 +472,13 @@ directive on stdout. SKILL.md parses it via `jq`.
 /opt/homebrew/bin/python3.12 -m panel aggregate \
     --config ~/.claude/panel/config.yml \
     --verdicts-dir ~/.claude/panel/work/<session-id>/ \
-    --recommended-label "Option A (Recommended)"
+    --recommended-label "Option A (Recommended)" \
+    --question-file /path/to/question.json
 ```
+
+`--question-file` is the question payload that `build-prompt` also takes. The
+stakes come from it: without it the directive reports `stakes: high` with
+`stakes_reason: no_question`, so the user is always asked.
 
 ### JSON directive shape
 
@@ -477,6 +487,9 @@ directive on stdout. SKILL.md parses it via `jq`.
   "verdict": "HOLD | SOFT-DISSENT | HARD-DISSENT | ERROR",
   "summary": "<user-facing one-line, already sanitized>",
   "rationale_gate_passed": true | false | null,
+  "stakes": "reversible | high",
+  "stakes_reason": "tagged | untagged | keyword:<word> | no_question",
+  "action": "proceed | proceed_noted | ask_with_review | ask",
   "panelists": [
     {"id": "<panelist-id>", "role": "DA|PE|QA|...",
      "verdict": "HOLD|OVERTURN|ERROR",

@@ -2,9 +2,6 @@
 name: done
 description: Confirm, amend or abandon the session goal against its evidence. Run when the Stop hook asks for /done.
 user-invocable: true
-tools:
-  - Bash
-  - Read
 ---
 
 # /done

@@ -2,10 +2,6 @@
 name: goal
 description: Capture or amend the session goal file that the /done Stop hook checks.
 user-invocable: true
-tools:
-  - Read
-  - Write
-  - Bash
 ---
 
 # /goal

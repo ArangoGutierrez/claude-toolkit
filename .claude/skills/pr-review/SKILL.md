@@ -2,12 +2,7 @@
 name: pr-review
 description: Review a PR and draft one GitHub review in a friendly technical tone; posts only after explicit approval. /pr-review <pr>.
 user-invocable: true
-allowed-tools:
-  - Bash
-  - Read
-  - Grep
-  - Glob
-  - Agent
+allowed-tools: Bash Read Grep Glob Agent
 ---
 
 # PR Review

@@ -2,11 +2,6 @@
 name: handoff
 description: Write a handoff prompt for a fresh session. Only when the user asks for a handoff or to wrap up.
 user-invocable: true
-tools:
-  - Bash
-  - Read
-  - Write
-  - Agent
 ---
 
 # Session Handoff

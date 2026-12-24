@@ -1,12 +1,7 @@
 ---
 name: go-review
-description: Go code review: errors, concurrency, performance, idioms. /go-review.
+description: "Go code review: errors, concurrency, performance, idioms. /go-review."
 user-invocable: true
-tools:
-  - Read
-  - Grep
-  - Glob
-  - Bash
 ---
 
 # Go Review

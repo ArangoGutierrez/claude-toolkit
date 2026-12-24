@@ -129,6 +129,12 @@ def _decide_votes(
     )
 
 
+def errored(panelists: list[ParsedVerdict]) -> list[ParsedVerdict]:
+    """The seats decide() counts as ERROR, malformed verdicts included. A
+    directive that keeps its quorum no longer lists them."""
+    return [p for p in map(_validate, panelists) if p.verdict == "ERROR"]
+
+
 # ---- private helpers ----
 
 def _validate(p: ParsedVerdict) -> ParsedVerdict:
@@ -209,7 +215,7 @@ def _hold_directive(panelists: list[ParsedVerdict]) -> Directive:
     # Short and decisive: the count, the seat ids, one reason. The other
     # rationales stay in the panelists rows.
     ids = ", ".join(p.id for p in panelists)
-    reason = strip_markdown(_abbreviate_first_sentence(panelists[0].rationale)).rstrip(".")
+    reason = strip_markdown(first_sentence(panelists[0].rationale)).rstrip(".")
     summary = f"{len(panelists)} of {len(panelists)} hold ({ids})."
     if reason:
         summary += f" {reason}."
@@ -278,7 +284,7 @@ def _panel_review_summary(panelists: list[ParsedVerdict]) -> str:
     holds = sum(1 for p in panelists if p.verdict == "HOLD")
     parts = [f"{holds} of {len(panelists)} hold."]
     for p in panelists:
-        rat = _abbreviate_first_sentence(strip_markdown(p.rationale or ""))
+        rat = first_sentence(strip_markdown(p.rationale or ""))
         if p.verdict == "OVERTURN":
             alt = strip_markdown(p.alternative or "n/a")
             parts.append(f"{p.id} \u2192 {alt}: {rat}")
@@ -315,7 +321,7 @@ def _build_payload(
     )
 
 
-def _abbreviate_first_sentence(text: str) -> str:
+def first_sentence(text: str) -> str:
     """Trim text after first sentence boundary (punct + ws + uppercase)."""
     match = re.search(r"^(.*?[.!?])\s+[A-Z]", text or "")
     if match:

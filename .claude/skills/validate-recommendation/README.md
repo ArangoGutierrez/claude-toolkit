@@ -193,7 +193,7 @@ seat needs a session to spawn it, so it counts as a missing verdict there.
 `panel-advice-surface.sh` never blocks. It waits only when a `.pending`
 marker shows an advisor is running, returns the advice as
 `additionalContext`, and the session mentions it in one line only when the
-panel dissents from the option you chose.
+panel dissents from the option you chose or reports a dead seat.
 
 ### One-off bypass
 

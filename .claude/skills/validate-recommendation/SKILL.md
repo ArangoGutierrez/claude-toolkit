@@ -29,7 +29,7 @@ a Linux host) the hook never blocks: it lets the question through and starts
 verdict to the session after the user answers. The advisor runs only the
 external seats; a `claude-subagent` seat needs a session to spawn it and
 counts as missing there. If such advice arrives, mention it in one line only
-when it dissents from the option the user chose.
+when it dissents from the option the user chose or reports a dead seat.
 
 ## Inputs
 

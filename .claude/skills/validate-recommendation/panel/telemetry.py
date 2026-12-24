@@ -27,7 +27,9 @@ Record schema (v=1):
     recommended_label     : the option the panel reviewed
     verdict               : HOLD | SOFT-DISSENT | HARD-DISSENT | ERROR
     rationale_gate_passed : true | false | null
-    panelists             : [{id, role, verdict}, ...]
+    panelists             : [{id, role, verdict}, ...], the votes that decided
+    errored               : [id, ...] of every seat that gave no usable vote;
+                            with a quorum these are absent from `panelists`
     veto                  : optional; present only when the veto is enabled.
                             {status, mode} always; on status "ok" also model,
                             p_recommended, p_best, best_is_recommended,

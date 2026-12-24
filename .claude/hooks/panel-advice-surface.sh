@@ -45,6 +45,6 @@ TEXT=$(jq -r '
 rm -f "$ADVICE"
 [ -n "$TEXT" ] || exit 0
 
-jq -n --arg ctx "Panel advice (ran in the background; the question was not held for it). $TEXT Mention this to the user in one line only if the panel dissents from the option they chose." \
+jq -n --arg ctx "Panel advice (ran in the background; the question was not held for it). $TEXT Mention this to the user in one line only if the panel dissents from the option they chose, or if it reports a dead seat." \
     '{hookSpecificOutput: {hookEventName: "PostToolUse", additionalContext: $ctx}}'
 exit 0

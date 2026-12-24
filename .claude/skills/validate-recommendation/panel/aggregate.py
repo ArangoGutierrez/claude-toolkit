@@ -16,7 +16,8 @@ from pathlib import Path
 
 from panel.config import load_config
 from panel.prompt import strip_marker
-from panel.severity import decide, ParsedVerdict
+from panel.health import dead_seat_note
+from panel.severity import decide, errored, ParsedVerdict
 from panel.verdict import parse_verdict_file
 from panel.trace import log_verdict
 from panel.telemetry import append_decision, session_id
@@ -99,6 +100,8 @@ def aggregate(
     directive, veto_record = apply_veto(
         directive, signal, recommended_label, cfg.veto, expected_digest=expected,
     )
+    failed = errored(parsed)
+    _append_note(directive, failed, cfg)
     stakes = _question_stakes(question_file)
     act = action_override or stakes_action(
         directive.verdict, stakes.level, os.environ.get("CLAUDE_PANEL", "on"))
@@ -108,11 +111,24 @@ def aggregate(
                 session=session)
     _record_decision(cfg, directive, recommended_label, question_id, veto_record,
                      stakes=stakes, act=act, session=session,
-                     digest=_question_digest(question_file))
+                     digest=_question_digest(question_file),
+                     failed=[p.id for p in failed])
 
     payload = _to_serializable_dict(directive)
     payload.update(stakes=stakes.level, stakes_reason=stakes.reason, action=act)
     return json.dumps(payload, ensure_ascii=False, separators=(",", ":"))
+
+
+def _append_note(directive, failed: list[ParsedVerdict], cfg) -> None:
+    """Add the dead-seat note to the summary, which every reader shows."""
+    try:
+        note = dead_seat_note(failed, cfg.telemetry.jsonl, cfg.telemetry.source)
+    except Exception as exc:  # noqa: BLE001 - a bad log must not break the directive
+        print(f"panel: dead-seat check skipped ({exc})", file=sys.stderr)
+        return
+    if note:
+        summary = directive.summary.rstrip()
+        directive.summary = f"{summary}{'' if summary.endswith('.') else '.'} {note}"
 
 
 def _option_labels(question_file: str | None) -> list[str]:
@@ -174,6 +190,7 @@ def _record_decision(
     cfg, directive, recommended_label: str, question_id: str | None,
     veto_record: dict | None = None, stakes: Stakes | None = None,
     act: str | None = None, session: str | None = None, digest: str | None = None,
+    failed: list[str] | None = None,
 ) -> None:
     """Append one decision row to decisions.jsonl. Best-effort.
 
@@ -195,6 +212,7 @@ def _record_decision(
                 {"id": p.id, "role": p.role, "verdict": p.verdict}
                 for p in directive.panelists
             ],
+            "errored": failed or [],
         }
         if cfg.telemetry.source:
             record["source"] = cfg.telemetry.source

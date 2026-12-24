@@ -27,7 +27,7 @@ if [ "$RC" != "0" ]; then echo "FAIL test1: exit $RC"; exit 1; fi
 CTX=$(echo "$OUT" | jq -r '.hookSpecificOutput.additionalContext' 2>/dev/null)
 EVENT=$(echo "$OUT" | jq -r '.hookSpecificOutput.hookEventName' 2>/dev/null)
 if [ "$EVENT" != "PostToolUse" ]; then echo "FAIL test1: hookEventName '$EVENT'"; echo "$OUT"; exit 1; fi
-EXPECTED='Panel advice (ran in the background; the question was not held for it). "Pick one": recommended Option A (Recommended); SOFT-DISSENT. **Panel review:** 2 of 3 hold. codex → Option B: B is safer. Mention this to the user in one line only if the panel dissents from the option they chose.'
+EXPECTED='Panel advice (ran in the background; the question was not held for it). "Pick one": recommended Option A (Recommended); SOFT-DISSENT. **Panel review:** 2 of 3 hold. codex → Option B: B is safer. Mention this to the user in one line only if the panel dissents from the option they chose, or if it reports a dead seat.'
 if [ "$CTX" != "$EXPECTED" ]; then
     echo "FAIL test1: additionalContext mismatch"
     echo "got:      $CTX"

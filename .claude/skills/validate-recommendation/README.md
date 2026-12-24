@@ -257,6 +257,8 @@ To reduce cost: `CLAUDE_PANEL=off` bypasses the panel entirely.
     │   ├── dispatch.py           (one seat: nat-*, codex-cli or http-classifier)
     │   ├── run.py                (parallel external fan-out, one budget)
     │   ├── advise.py             (background, non-gating panel)
+    │   ├── health.py             (names a seat that keeps failing)
+    │   ├── check.py              (one harmless question to every external seat)
     │   ├── envfile.py            (loads ~/.claude/panel/env)
     │   ├── stakes.py             (stakes of a question; verdict-to-action table)
     │   ├── veto.py               (blinded HTTP-classifier veto on HOLD; score + apply)
@@ -368,6 +370,17 @@ line follows; `decision=advise` is the same under `CLAUDE_PANEL=advise`;
 `decision=unknown` means the idle time could not be read and the gating
 panel ran. The background advisor logs to `panel-advise.log` beside the
 trace log.
+
+**The summary says "Dead seat".** That seat errored in each of its last 5
+decisions while the others kept the quorum. To ask every external seat one
+harmless question, disabled seats included:
+
+```bash
+cd ~/.claude/skills/validate-recommendation && \
+    PYTHONPATH="$HOME/.claude" "${CLAUDE_PANEL_PYTHON:-python3.12}" -m panel check-seats
+```
+
+It prints one line per seat and exits 1 when an enabled seat gave no answer.
 
 **Every recommendation hits the ERROR path.** Check which backends are
 enabled in `~/.claude/panel/config.yml`. For each `nat-*` backend,

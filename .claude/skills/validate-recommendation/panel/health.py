@@ -17,6 +17,12 @@ _PREFIX = "panelist invocation failed: "
 _MAX_ERROR = 120
 
 
+def error_clause(rationale: str) -> str:
+    """An ERROR verdict's rationale as one short clause."""
+    text = first_sentence(strip_markdown(rationale).removeprefix(_PREFIX))
+    return text.rstrip(".")[:_MAX_ERROR]
+
+
 def _outcomes(rows: list, seat: str) -> list[bool]:
     """One entry per decision the seat took part in: True when it errored.
 
@@ -46,7 +52,6 @@ def dead_seat_note(errored: list[ParsedVerdict], jsonl: str | None,
     for seat in errored:
         before = _outcomes(rows, seat.id)[-(DEAD_AFTER - 1):]
         if len(before) == DEAD_AFTER - 1 and all(before):
-            error = first_sentence(strip_markdown(seat.rationale).removeprefix(_PREFIX))
             notes.append(f"Dead seat: {seat.id} errored in each of its last {DEAD_AFTER} "
-                         f"decisions ({error.rstrip('.')[:_MAX_ERROR]}).")
+                         f"decisions ({error_clause(seat.rationale)}).")
     return " ".join(notes)

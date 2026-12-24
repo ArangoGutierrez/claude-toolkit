@@ -9,6 +9,7 @@ Subcommands shipped so far:
 - veto-score        (blinded HTTP-classifier veto signal for one question)
 - run               (parallel fan-out of every external seat, one budget)
 - advise            (background non-gating panel for a hook's questions)
+- check-seats       (one harmless question to every external seat)
 
 Subcommands planned for later phases:
 - record-userpick   (Phase 6)
@@ -192,6 +193,11 @@ def main(argv: list[str] | None = None) -> int:
     adv.add_argument("--workdir", required=True)
     adv.add_argument("--output", required=True, help="Advice file path")
 
+    chk = sub.add_parser(
+        "check-seats", help="Ask every external seat, disabled ones too, one harmless question",
+    )
+    chk.add_argument("--config", default=None)
+
     args = parser.parse_args(argv)
 
     if args.cmd == "aggregate":
@@ -298,6 +304,15 @@ def main(argv: list[str] | None = None) -> int:
         try:
             return advise(str(args.config or _default_config_path()), args.hook_input,
                           args.workdir, args.output)
+        except ConfigError as e:
+            print(f"CONFIG ERROR: {e}", file=sys.stderr)
+            return 1
+
+    if args.cmd == "check-seats":
+        from panel.config import ConfigError
+        from panel.check import check_seats
+        try:
+            return check_seats(str(args.config or _default_config_path()))
         except ConfigError as e:
             print(f"CONFIG ERROR: {e}", file=sys.stderr)
             return 1

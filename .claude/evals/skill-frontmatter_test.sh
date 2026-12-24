@@ -85,7 +85,7 @@ skill "$t" .claude/scheduled-tasks watch 'name: watch' 'description: Watch the #
 expect scheduled-hash "$t" 1 "$V FAIL $DASH 1 errors, 1 warnings, 2 files checked"
 
 t="$(new_tree codex-root)"
-skill "$t" codex/plugins/agent-workbench/skills cx 'name: cx' 'description: Use when asked.' 'when_to_use: later'
+skill "$t" codex/plugins/demo/skills cx 'name: cx' 'description: Use when asked.' 'when_to_use: later'
 expect codex-root "$t" 1 "$V FAIL $DASH 1 errors, 0 warnings, 1 files checked"
 
 t="$(new_tree fixtures-excluded)"

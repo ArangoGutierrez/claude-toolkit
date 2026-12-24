@@ -8,8 +8,8 @@
 # needs to select it.
 #
 # The checker and the scan roots resolve from this file's own location, so the
-# eval checks this checkout, never the deployed copy. The same file serves both
-# config repos: a root this repo lacks, or one holding no SKILL.md outside test
+# eval checks this checkout, never the deployed copy. An overlay repo can use the
+# same file: a root this repo lacks, or one holding no SKILL.md outside test
 # fixtures, is skipped. Fixtures are excluded from the scan.
 #
 # Contract: exit 0 PASS / 1 FAIL / 2 SKIP; the last stdout line is the verdict,
@@ -32,8 +32,7 @@ if [ ! -f "$CHECKER" ]; then
 fi
 
 roots=()
-for root in .claude/skills .claude/scheduled-tasks codex/plugins/agent-workbench/skills; do
-  dir="$REPO_DIR/$root"
+for dir in "$REPO_DIR"/.claude/skills "$REPO_DIR"/.claude/scheduled-tasks "$REPO_DIR"/codex/plugins/*/skills; do
   if [ -d "$dir" ] && [ -n "$(find "$dir" -name SKILL.md -not -path '*/fixtures/*' -print 2>/dev/null | head -1)" ]; then
     roots+=("$dir")
   fi

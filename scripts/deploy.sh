@@ -39,6 +39,10 @@ CLAUDE_EXCLUDES=(
   # skills/*/__pycache__ was reported as deploy drift on every run.
   __pycache__/
   .pytest_cache/
+  # The programs and run state the Claude desktop app keeps for sessions over
+  # ssh. The backup leaves them out, so --delete must not remove them. Anchored:
+  # a skill may be named "remote".
+  /remote/
 )
 
 # Backup scope is config only. Runtime data that regenerates (venvs, caches,
@@ -63,6 +67,11 @@ BACKUP_EXCLUDES=(
   .cursor/extensions
   .cursor/mcp-servers
   .cursor/ai-tracking
+  # The Claude desktop app's own programs and run state for sessions over ssh;
+  # the app installs them again. About 1 GB uncompressed on one such machine on
+  # 2026-12-24, most of each backup there. Not a bare "remote": a skill may
+  # have that name.
+  .claude/remote
 )
 
 # Keep the newest BACKUP_KEEP backup tarballs; older ones are deleted once a new

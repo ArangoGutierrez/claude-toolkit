@@ -174,11 +174,14 @@ check_has    "L: empty manifest still deploys other files" "generic-only.md" "$T
 seed_home() { # <home>: config, the runtime dirs to skip, 5 old backups, 1 other file
   local h="$1" i
   mkdir -p "$h/.claude/skills/s" "$h/.claude/projects/p" "$h/.claude/panel/.venv/lib" \
+           "$h/.claude/remote/bin" "$h/.claude/skills/remote" \
            "$h/.cursor/extensions/e" "$h/.cursor/mcp-servers/m" "$h/.cursor/ai-tracking" \
            "$h/.config/dotfiles-backup"
   echo keep > "$h/.claude/skills/s/SKILL.md"
   echo t    > "$h/.claude/projects/p/t.jsonl"
   echo v    > "$h/.claude/panel/.venv/lib/x.py"
+  echo b    > "$h/.claude/remote/bin/claude"
+  echo r    > "$h/.claude/skills/remote/SKILL.md"
   echo '{}' > "$h/.cursor/mcp.json"
   echo e    > "$h/.cursor/extensions/e/x"
   echo m    > "$h/.cursor/mcp-servers/m/x"
@@ -206,6 +209,8 @@ newest_listing "$TMP/bk1/home" "$TMP/bk1.tar"
 check_has   "BK: backup holds config" ".claude/skills/s/SKILL.md" "$TMP/bk1.tar"
 check_lacks "BK: backup skips transcripts" ".claude/projects" "$TMP/bk1.tar"
 check_lacks "BK: backup skips the panel venv" ".claude/panel/.venv" "$TMP/bk1.tar"
+check_lacks "BK: backup skips the desktop app's remote files" ".claude/remote" "$TMP/bk1.tar"
+check_has   "BK: backup keeps other folders named remote" ".claude/skills/remote/SKILL.md" "$TMP/bk1.tar"
 
 make_fixture bk2
 seed_home "$TMP/bk2/home"
@@ -367,6 +372,22 @@ write_deletions "$TMP/cd3/overlay" ".cursor/hooks.json"
 rc=0; HOME="$TMP/cd3/home" bash "$TMP/cd3/repo/scripts/deploy.sh" --dry-run --force --cursor-only > "$TMP/cd3.out" 2>&1 || rc=$?
 check_rc  "CD: still-tracked .cursor entry exits 0" 0 "$rc"
 check_has "CD: still-tracked .cursor entry warns by name" "WARNING: overlay deletion manifest lists a still-tracked path: .cursor/hooks.json" "$TMP/cd3.out"
+
+# ── Case DL: --delete leaves the desktop app's remote files alone ──
+# ~/.claude/remote holds the programs and run state the Claude desktop app keeps
+# for sessions over ssh. No repo carries it and the backup leaves it out, so a
+# --delete would remove it for good. stale.md is the control: --delete works.
+there() { [ -e "$TMP/$1/home/.claude/$2" ] && echo yes || echo no; } # <case> <path under ~/.claude>
+make_fixture dl1
+mkdir -p "$TMP/dl1/repo/.claude/skills/remote" "$TMP/dl1/home/.claude/remote/ccd-cli"
+echo skill   > "$TMP/dl1/repo/.claude/skills/remote/SKILL.md"
+echo program > "$TMP/dl1/home/.claude/remote/ccd-cli/2.1.0"
+echo stale   > "$TMP/dl1/home/.claude/stale.md"
+rc=0; HOME="$TMP/dl1/home" bash "$TMP/dl1/repo/scripts/deploy.sh" --force --claude-only --delete > "$TMP/dl1.out" 2>&1 || rc=$?
+check_rc "DL: --delete exits 0" 0 "$rc"
+check_eq "DL: --delete removes a file the repo lacks" no "$(there dl1 stale.md)"
+check_eq "DL: --delete keeps the desktop app's remote files" yes "$(there dl1 remote/ccd-cli/2.1.0)"
+check_eq "DL: a skill named remote still deploys" yes "$(there dl1 skills/remote/SKILL.md)"
 
 # ── Case BT: tar's exit status decides whether the deploy goes on ──
 # GNU tar exits 1 when a file changes while it reads it, and still writes the

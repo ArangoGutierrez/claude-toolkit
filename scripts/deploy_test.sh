@@ -373,6 +373,22 @@ rc=0; HOME="$TMP/cd3/home" bash "$TMP/cd3/repo/scripts/deploy.sh" --dry-run --fo
 check_rc  "CD: still-tracked .cursor entry exits 0" 0 "$rc"
 check_has "CD: still-tracked .cursor entry warns by name" "WARNING: overlay deletion manifest lists a still-tracked path: .cursor/hooks.json" "$TMP/cd3.out"
 
+# ── Case DL: --delete leaves the desktop app's remote files alone ──
+# ~/.claude/remote holds the programs and run state the Claude desktop app keeps
+# for sessions over ssh. No repo carries it and the backup leaves it out, so a
+# --delete would remove it for good. stale.md is the control: --delete works.
+there() { [ -e "$TMP/$1/home/.claude/$2" ] && echo yes || echo no; } # <case> <path under ~/.claude>
+make_fixture dl1
+mkdir -p "$TMP/dl1/repo/.claude/skills/remote" "$TMP/dl1/home/.claude/remote/ccd-cli"
+echo skill   > "$TMP/dl1/repo/.claude/skills/remote/SKILL.md"
+echo program > "$TMP/dl1/home/.claude/remote/ccd-cli/2.1.0"
+echo stale   > "$TMP/dl1/home/.claude/stale.md"
+rc=0; HOME="$TMP/dl1/home" bash "$TMP/dl1/repo/scripts/deploy.sh" --force --claude-only --delete > "$TMP/dl1.out" 2>&1 || rc=$?
+check_rc "DL: --delete exits 0" 0 "$rc"
+check_eq "DL: --delete removes a file the repo lacks" no "$(there dl1 stale.md)"
+check_eq "DL: --delete keeps the desktop app's remote files" yes "$(there dl1 remote/ccd-cli/2.1.0)"
+check_eq "DL: a skill named remote still deploys" yes "$(there dl1 skills/remote/SKILL.md)"
+
 # ── Case BT: tar's exit status decides whether the deploy goes on ──
 # GNU tar exits 1 when a file changes while it reads it, and still writes the
 # archive. On a Linux host with many live sessions under ~/.claude that aborted

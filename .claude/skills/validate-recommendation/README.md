@@ -77,7 +77,7 @@ it per your configured failure mode.
 |----------|---------|--------|
 | `CLAUDE_PANEL` | `on` | Controls panel behavior. `on` (default) acts on the directive's `action`, so it takes the recommendation only on a reversible fork (see Stakes). `advise` never takes a recommendation for you: while you are present it behaves as `on` (background advice, trace `decision=advise`), and when the gating panel runs every voted verdict is re-asked with the panel's review attached. `off` bypasses the panel entirely (hook exits without dispatching). |
 | `CLAUDE_PANEL_TIMEOUT` | `90` | Per-panelist timeout (seconds). |
-| `CLAUDE_PANEL_AWAY_AFTER` | `600` | Seconds without input after which the user counts as away, so a marked question goes to the gating panel. Below it the question goes straight to the user and the panel runs as background advice. A non-numeric value falls back to 600; when the idle time cannot be read, the gating panel runs. Set `0` to gate every marked question, for unattended sessions. |
+| `CLAUDE_PANEL_AWAY_AFTER` | `600` | Seconds without input after which the user counts as away, so a marked question goes to the gating panel. Below it the question goes straight to the user and the panel runs as background advice. A non-numeric value falls back to 600; when the idle time cannot be read, the gating panel runs, except in a Linux desktop-app session (see [Presence](#presence-and-background-advice)). Set `0` to gate every marked question, for unattended sessions. |
 | `CLAUDE_PANEL_PROFILE` | unset | `solo` disables the `pe` and `qa` seats for one dispatch; `deep` enables them with quorum 3. |
 | `CLAUDE_PANEL_ADVICE_DIR` | `~/.claude/panel/advice` | Where the background advisor writes `<session>.json` (mode 0600, atomic) and its `.pending` marker. |
 | `CLAUDE_PANEL_ADVICE_WAIT` | `15` | Seconds `panel-advice-surface.sh` waits for pending advice after the user answers. Advice that arrives later is not shown, but its row is in `decisions.jsonl`. |
@@ -166,8 +166,11 @@ The panel stands in for you while you are away. Presence is your idle time:
 - **Linux:** inside tmux, the most recent `client_activity` among the
   session's attached clients; outside tmux, the access time of `$SSH_TTY`
   (what `w` reports as idle). A session with neither that the Claude desktop
-  app started (`CLAUDE_CODE_ENTRYPOINT=claude-desktop`) counts as present:
-  there is no terminal to read, and the question appears in the app.
+  app started (`CLAUDE_CODE_ENTRYPOINT=claude-desktop`) has no terminal to
+  read, so the hook goes by the question. It gates a call only when every
+  question in it is marked and starts with `[reversible]`, because then the
+  panel may settle all of it. Every other call goes straight to you with
+  background advice, and so does every call under `CLAUDE_PANEL=advise`.
 
 Anything unreadable (no tool, garbled output, a time in the future) is
 `unknown`, and the gating panel runs.
@@ -368,8 +371,10 @@ present, so the question went straight to you and an `event=advise_started`
 line follows; `decision=advise` is the same under `CLAUDE_PANEL=advise`;
 `decision=-` means the question carried no `(Recommended)` marker;
 `decision=unknown` means the idle time could not be read and the gating
-panel ran. The background advisor logs to `panel-advise.log` beside the
-trace log.
+panel ran. A desktop-app session on Linux adds a reason: `decision=unknown
+reason=desktop_reversible` was gated because the panel could settle it, and
+`reason=desktop` went straight to you. The background advisor logs to
+`panel-advise.log` beside the trace log.
 
 **The summary says "Dead seat".** That seat errored in each of its last 5
 decisions while the others kept the quorum. To ask every external seat one

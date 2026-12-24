@@ -816,18 +816,18 @@ if ! grep -q 'event=presence session=t33 uuid=uuid-t33 hid_idle=na marked=1 deci
 fi
 
 # Test 34: a session the Claude desktop app runs on Linux has neither tmux nor
-# $SSH_TTY, only CLAUDE_CODE_ENTRYPOINT=claude-desktop. The user is in the app,
-# so the question goes straight to them and the advisor starts. The idle time
-# stays "na": nothing measured it. Catches the entrypoint being ignored
-# (unknown, the panel holds every question).
+# $SSH_TTY, only CLAUDE_CODE_ENTRYPOINT=claude-desktop. The panel cannot settle
+# an untagged fork, so the question goes straight to the user and the advisor
+# starts. The idle time stays "na": nothing measured it. Catches the entrypoint
+# being ignored (unknown, the panel holds every question).
 INPUT='{"tool_name":"AskUserQuestion","tool_input":{"questions":[{"question":"Pick one","options":[{"label":"Option A (Recommended)","description":"a"},{"label":"Option B","description":"b"}]}]},"session_id":"uuid-t34"}'
 run_hook "$INPUT" "PATH=$LINUX_PATH CLAUDE_CODE_ENTRYPOINT=claude-desktop FAKE_NOW=$FAKE_NOW FAKE_ADVISE_SLEEP=0" "t34" >/dev/null 2>&1 && RC=0 || RC=$?
 if [ "$RC" != "0" ]; then
     echo "FAIL test34 linux desktop: expected exit 0 (question goes to the user), got $RC"
     exit 1
 fi
-if ! grep -q 'event=presence session=t34 uuid=uuid-t34 hid_idle=na marked=1 decision=present$' "$CLAUDE_PANEL_TRACE_LOG"; then
-    echo "FAIL test34 linux desktop: missing 'event=presence session=t34 uuid=uuid-t34 hid_idle=na marked=1 decision=present' in trace log"
+if ! grep -q 'event=presence session=t34 uuid=uuid-t34 hid_idle=na marked=1 decision=present reason=desktop$' "$CLAUDE_PANEL_TRACE_LOG"; then
+    echo "FAIL test34 linux desktop: missing 'event=presence session=t34 uuid=uuid-t34 hid_idle=na marked=1 decision=present reason=desktop' in trace log"
     cat "$CLAUDE_PANEL_TRACE_LOG"
     exit 1
 fi
@@ -923,5 +923,63 @@ if grep -q 'session=x/' "$CLAUDE_PANEL_TRACE_LOG"; then
     echo "FAIL test39 unsafe session id: used as the session key"
     exit 1
 fi
+
+# Tests 41-46: a Linux desktop session is held only when the panel could
+# settle the whole call without the user, that is when every question carries
+# the marker and starts with [reversible]. check_call runs one call and pins
+# the exit code and the end of its presence line.
+OPTS='[{"label":"Option A (Recommended)","description":"a"},{"label":"Option B","description":"b"}]'
+PLAIN='[{"label":"Option A","description":"a"},{"label":"Option B","description":"b"}]'
+DESKTOP="PATH=$LINUX_PATH CLAUDE_CODE_ENTRYPOINT=claude-desktop FAKE_NOW=$FAKE_NOW FAKE_ADVISE_SLEEP=0"
+check_call() {
+    # $1: session, $2: env, $3: questions JSON, $4: expected exit, $5: expected log tail
+    local rc
+    run_hook "{\"tool_name\":\"AskUserQuestion\",\"tool_input\":{\"questions\":$3},\"session_id\":\"uuid-$1\"}" "$2" "$1" >/dev/null 2>&1 && rc=0 || rc=$?
+    if [ "$rc" != "$4" ]; then
+        echo "FAIL $1: expected exit $4, got $rc"
+        exit 1
+    fi
+    if ! grep -q "event=presence session=$1 .* marked=1 $5\$" "$CLAUDE_PANEL_TRACE_LOG"; then
+        echo "FAIL $1: expected a presence line ending in '$5'"
+        grep "session=$1 " "$CLAUDE_PANEL_TRACE_LOG"
+        exit 1
+    fi
+}
+
+# Test 41: one tagged question is gated, so the panel may settle it. The tag is
+# read as stakes.py reads it: leading spaces and case do not matter.
+check_call t41a "$DESKTOP" "[{\"question\":\"[reversible] Pick one\",\"options\":$OPTS}]" 2 "decision=unknown reason=desktop_reversible"
+if [ ! -f "$TMP/claude-panel-t41a.json" ]; then
+    echo "FAIL t41a: a gated question needs its state file"
+    exit 1
+fi
+check_call t41b "$DESKTOP" "[{\"question\":\"  [Reversible] Pick one\",\"options\":$OPTS}]" 2 "decision=unknown reason=desktop_reversible"
+# The tag counts only at the start, as in stakes.py.
+check_call t41c "$DESKTOP" "[{\"question\":\"Is this [reversible]?\",\"options\":$OPTS}]" 0 "decision=present reason=desktop"
+
+# Test 42: a mixed call goes straight through: the untagged question reaches
+# the user anyway. Both orders, so checking only the first or last one fails.
+check_call t42a "$DESKTOP" "[{\"question\":\"[reversible] One\",\"options\":$OPTS},{\"question\":\"Two\",\"options\":$OPTS}]" 0 "decision=present reason=desktop"
+check_call t42b "$DESKTOP" "[{\"question\":\"Two\",\"options\":$OPTS},{\"question\":\"[reversible] One\",\"options\":$OPTS}]" 0 "decision=present reason=desktop"
+check_call t42c "$DESKTOP" "[{\"question\":\"[reversible] One\",\"options\":$OPTS},{\"question\":\"[reversible] Two\",\"options\":$OPTS}]" 2 "decision=unknown reason=desktop_reversible"
+
+# Test 43: a question without the marker is never paneled, so it reaches the
+# user even when it is tagged. Catches checking the tag but not the marker.
+check_call t43 "$DESKTOP" "[{\"question\":\"[reversible] One\",\"options\":$OPTS},{\"question\":\"[reversible] Two\",\"options\":$PLAIN}]" 0 "decision=present reason=desktop"
+
+# Test 44: CLAUDE_PANEL=advise asks the user after every verdict, so the panel
+# can settle nothing and holding a tagged question would only delay it.
+check_call t44 "$DESKTOP CLAUDE_PANEL=advise" "[{\"question\":\"[reversible] One\",\"options\":$OPTS}]" 0 "decision=advise reason=desktop"
+
+# Test 45: the tag changes nothing on the Mac: at the keyboard the question
+# goes through, away the panel gates, and neither line carries a reason.
+check_call t45a "FAKE_HID_IDLE_NS=30000000000 FAKE_ADVISE_SLEEP=0 CLAUDE_CODE_ENTRYPOINT=claude-desktop" "[{\"question\":\"[reversible] One\",\"options\":$OPTS}]" 0 "decision=present"
+check_call t45b "CLAUDE_CODE_ENTRYPOINT=claude-desktop" "[{\"question\":\"[reversible] One\",\"options\":$OPTS}]" 2 "decision=away"
+check_call t45c "CLAUDE_CODE_ENTRYPOINT=claude-desktop" "[{\"question\":\"One\",\"options\":$OPTS}]" 2 "decision=away"
+
+# Test 46: outside the desktop app, and with the always-panel switch, an
+# untagged question is still gated and the line carries no reason.
+check_call t46a "PATH=$LINUX_PATH FAKE_NOW=$FAKE_NOW" "[{\"question\":\"One\",\"options\":$OPTS}]" 2 "decision=unknown"
+check_call t46b "$DESKTOP CLAUDE_PANEL_AWAY_AFTER=0" "[{\"question\":\"One\",\"options\":$OPTS}]" 2 "decision=unknown"
 
 echo "PASS"

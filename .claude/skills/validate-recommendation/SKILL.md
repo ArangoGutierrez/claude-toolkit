@@ -22,14 +22,22 @@ config-driven; it does NOT assume a fixed panel: always enumerate the
 enabled set from the config.
 
 This skill is the GATING path, used only while the user is away from the
-Mac, or when the hook cannot tell. While they are present (and in
-`CLAUDE_PANEL=advise` mode, and in any session the Claude desktop app runs on
-a Linux host) the hook never blocks: it lets the question through and starts
-`panel advise` in the background, and `panel-advice-surface.sh` hands its
-verdict to the session after the user answers. The advisor runs only the
-external seats; a `claude-subagent` seat needs a session to spawn it and
-counts as missing there. If such advice arrives, mention it in one line only
-when it dissents from the option the user chose or reports a dead seat.
+Mac, or when the hook cannot tell. While they are present the hook never
+blocks: it lets the question through and starts `panel advise` in the
+background, and `panel-advice-surface.sh` hands its verdict to the session
+after the user answers. The advisor runs only the external seats; a
+`claude-subagent` seat needs a session to spawn it and counts as missing
+there. If such advice arrives, mention it in one line only when it dissents
+from the option the user chose or reports a dead seat. `CLAUDE_PANEL=advise`
+does not change when the hook gates on a measured idle time; it makes every
+gated question reach the user, whatever the verdict.
+
+In a session the Claude desktop app runs on a Linux host, nothing shows
+whether the user is there. The hook then gates a call only when the panel
+could settle all of it: every question is marked `(Recommended)` and starts
+with `[reversible]`, and the mode is not `advise`. Any other call would reach
+the user anyway, so it goes straight through with background advice. Tag a
+reversible fork, and do not bundle it with one that is not.
 
 ## Inputs
 

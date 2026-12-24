@@ -5,7 +5,9 @@
 # stderr feedback instructing Claude to invoke the validate-recommendation skill.
 # While the user is at the Mac (input idle under CLAUDE_PANEL_AWAY_AFTER
 # seconds, default 600) a marked question goes straight to them instead, and
-# the panel runs detached in the background as advice.
+# the panel runs detached in the background as advice. A desktop-app session on
+# Linux, where presence cannot be measured, blocks only a call whose questions
+# are all marked and tagged [reversible].
 #
 # Exit 0 = approve (let tool proceed). Exit 2 = block (stderr is feedback).
 # Fails open: any error in this script results in exit 0 + stderr log.
@@ -75,8 +77,9 @@ mkdir -p "$(dirname "$TRACE_LOG")" 2>/dev/null
 # is the Mac's input idle time, IOHIDSystem's HIDIdleTime in nanoseconds: any
 # keyboard or mouse input, in any app or session, resets it. Idle under
 # CLAUDE_PANEL_AWAY_AFTER seconds (default 600) is present. Without ioreg
-# (Linux) the idle time comes from tmux or the ssh tty, below, and a session
-# with neither that the Claude desktop app started counts as present. When the
+# (Linux) the idle time comes from tmux or the ssh tty, below. A session with
+# neither that the Claude desktop app started is held only when the panel
+# could settle the whole call without the user (see DESKTOP below). When the
 # idle time cannot be read (missing, garbled or out-of-range output) the
 # decision is "unknown" and the panel runs, as it did before this check
 # existed; an unreadable value must never become 0 s, which would read as
@@ -88,7 +91,7 @@ if ! [[ "$AWAY_AFTER" =~ ^[0-9]+$ ]]; then
     AWAY_AFTER=600
 fi
 HID_IDLE=""
-DESKTOP_PRESENT=0
+DESKTOP=0
 if command -v ioreg >/dev/null 2>&1; then
     HID_NS=$(ioreg -c IOHIDSystem 2>/dev/null | awk '/"HIDIdleTime"/ {print $NF; exit}')
     # At most 18 digits (about 31 years): bash arithmetic wraps above 2^63,
@@ -131,12 +134,11 @@ else
             ACTIVE_AT=$(stat -f %a -- "$SSH_TTY" 2>/dev/null)
         fi
     elif [ "${CLAUDE_CODE_ENTRYPOINT:-}" = "claude-desktop" ] && [ "$AWAY_AFTER" -gt 0 ]; then
-        # The desktop app runs this session over its own connection: there is
-        # no terminal to read, and the question appears in the app. Holding it
-        # for the panel only delays the user (measured: 102 of 102 marked
-        # questions held, median 53 s). A threshold of 0 still means "always
+        # The desktop app runs this session over its own connection, so
+        # nothing here can tell whether the user is there. The decision below
+        # goes by the question instead. A threshold of 0 still means "always
         # run the panel".
-        DESKTOP_PRESENT=1
+        DESKTOP=1
     fi
     NOW_S=$(date +%s)
     if [[ "$ACTIVE_AT" =~ ^[0-9]{1,18}$ ]] && [[ "$NOW_S" =~ ^[0-9]{1,18}$ ]] \
@@ -145,13 +147,33 @@ else
     fi
 fi
 
+REASON=""
 if [ -z "$RECOMMENDED_LABEL" ]; then
     MARKED=0
     DECISION="-"
-elif [ -z "$HID_IDLE" ] && [ "$DESKTOP_PRESENT" = 0 ]; then
+elif [ "$DESKTOP" = 1 ]; then
+    # Hold the call only when the panel could settle all of it: every question
+    # is marked and starts with [reversible], the tag stakes.py looks for. Any
+    # other question reaches the user whatever the panel says, so holding it
+    # is pure delay. That goes for every question in advise mode. stakes.py
+    # still decides inside the panel: a tagged question that names a push or a
+    # delete is asked.
+    MARKED=1
+    DECISION=present
+    REASON=desktop
+    if [ "${CLAUDE_PANEL:-on}" = "advise" ]; then
+        DECISION=advise
+    elif echo "$INPUT" | jq -e '.tool_input.questions | all(
+            ((.question // "") | test("^\\s*\\[reversible\\]"; "i"))
+            and any(.options[]?; (.label // "") | contains("(Recommended)")))' \
+            >/dev/null 2>&1; then
+        DECISION=unknown
+        REASON=desktop_reversible
+    fi
+elif [ -z "$HID_IDLE" ]; then
     MARKED=1
     DECISION=unknown
-elif [ "$DESKTOP_PRESENT" = 1 ] || [ "$HID_IDLE" -lt "$AWAY_AFTER" ]; then
+elif [ "$HID_IDLE" -lt "$AWAY_AFTER" ]; then
     MARKED=1
     DECISION=present
     # Advise mode is logged apart so the census can tell the modes apart;
@@ -165,7 +187,7 @@ else
 fi
 
 UUID=$(echo "$INPUT" | jq -r '.session_id // "-"' 2>/dev/null)
-echo "[$CREATED] event=presence session=$SID uuid=${UUID:--} hid_idle=${HID_IDLE:-na} marked=$MARKED decision=$DECISION" \
+echo "[$CREATED] event=presence session=$SID uuid=${UUID:--} hid_idle=${HID_IDLE:-na} marked=$MARKED decision=$DECISION${REASON:+ reason=$REASON}" \
     >> "$TRACE_LOG" 2>/dev/null || true
 
 if [ -z "$RECOMMENDED_LABEL" ]; then

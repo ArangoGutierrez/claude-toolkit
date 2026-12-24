@@ -16,6 +16,7 @@ same `settings.json` works on any machine.
 | `test-quality-lint.sh` | `PostToolUse` (`Write\|Edit`) | yes |
 | `bash-audit-log.sh` | `PostToolUse` (`Bash`) | yes |
 | `ai-tell-guard.py` | `PreToolUse` (`Write\|Edit\|NotebookEdit`, plus `Bash` for commit trailers) | no, opt-in |
+| `zsh-trap-guard.py` | `PreToolUse` (`Bash`) | no, opt-in |
 | `budget-governor.sh` | `Stop` | no, opt-in |
 | `done-hook.sh` | `Stop` | no, opt-in |
 | `validate-recommendation.sh` | `PreToolUse` (`AskUserQuestion`) | no, opt-in |
@@ -36,7 +37,7 @@ did now live here instead:
   `CLAUDE.md`, and the TDD and worktree skills.
 - **Context usage:** shown natively by Claude Code.
 
-Registration snippets for two of the evidence-pipeline hooks follow. Each block
+Registration snippets for three of the hooks follow. Each block
 is additive: merge it into any existing array for that event rather than
 replacing what's there.
 
@@ -85,6 +86,28 @@ in the hook's header comment.
   {
     "hooks": [
       { "type": "command", "command": "$HOME/.claude/hooks/budget-governor.sh" }
+    ]
+  }
+]
+```
+
+## `zsh-trap-guard.py`: two bash habits that fail under zsh
+
+On macOS, Claude Code's Bash tool usually runs zsh. There `$PIPESTATUS` expands
+to nothing, and an unquoted word that starts with `=` (`echo =====`,
+`[ a == b ]`) aborts the whole command line. The hook blocks both before they
+run and names the zsh spelling.
+
+It finds the shell the way Claude Code does: `CLAUDE_CODE_SHELL`, then `$SHELL`,
+then the first zsh or bash on the machine. Under bash both habits are valid, so
+there it does nothing.
+
+```json
+"PreToolUse": [
+  {
+    "matcher": "Bash",
+    "hooks": [
+      { "type": "command", "command": "$HOME/.claude/hooks/zsh-trap-guard.py" }
     ]
   }
 ]

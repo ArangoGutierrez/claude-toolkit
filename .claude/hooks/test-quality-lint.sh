@@ -5,7 +5,7 @@
 # Checks test files for:
 #   - Tautological assertions (expect(true), assert.Equal(t, x, x))
 #   - Zero-assertion test functions
-#   - Tests that don't reference any symbol from the package under test
+#   - Go tests that use no package-level name from the package under test
 #
 # Exit 0 = allow (not a test file, or test passes quality check)
 # Exit 2 = block (theater test detected)
@@ -30,6 +30,19 @@ esac
 
 ISSUES=""
 
+# Names a gofmt-formatted Go file declares at package level: functions, methods,
+# types, and single or grouped vars and consts.
+go_package_names() {
+    awk '
+        function name(s) { if (match(s, /^[A-Za-z_][A-Za-z0-9_]*/)) print substr(s, RSTART, RLENGTH) }
+        /^func /                       { sub(/^func +/, ""); sub(/^\([^)]*\) */, ""); name($0); next }
+        /^(type|var|const) *\(/        { group = 1; next }
+        /^(type|var|const) +[A-Za-z_]/ { sub(/^[a-z]+ +/, ""); name($0); next }
+        /^\)/                          { group = 0; next }
+        group && /^\t[A-Za-z_]/        { sub(/^\t/, ""); name($0) }
+    ' "$1" 2>/dev/null
+}
+
 # --- Go test checks ---
 if [[ "$FILE_PATH" == *_test.go ]]; then
 
@@ -50,36 +63,45 @@ if [[ "$FILE_PATH" == *_test.go ]]; then
 
     # Test functions with no assertions (only t.Log, t.Logf, or empty)
     # Extract test function bodies and check for assert/require calls
-    FUNCS=$(grep -n '^func Test' "$FILE_PATH" | sed 's/(.*//' | awk -F: '{print $1 ":" $2}')
+    FUNCS=$(grep -n '^func Test' "$FILE_PATH" | grep -v 'func TestMain(' | sed 's/(.*//' | awk -F: '{print $1 ":" $2}')
     while IFS=: read -r line_num func_name; do
         [ -z "$line_num" ] && continue
         func_name=$(echo "$func_name" | xargs)
-        # Get the function body (next 50 lines or until next func)
-        BODY=$(sed -n "${line_num},$((line_num + 50))p" "$FILE_PATH" | head -50)
-        # Check if body has any assertion
-        if ! echo "$BODY" | grep -qE '(assert\.|require\.|\.Error\(|\.NoError\(|\.Nil\(|\.NotNil\(|\.Contains\(|\.Equal\(|\.True\(|\.False\(|if .* != |if .* == |t\.Fatal|t\.Errorf)'; then
+        # Get the function body: from the declaration to just before the next
+        # top-level func (or EOF). A fixed line window missed assertions that
+        # sit below a long table literal (table-driven tests).
+        NEXT_FUNC=$(awk -v s="$line_num" 'NR>s && /^func / {print NR; exit}' "$FILE_PATH")
+        if [ -n "$NEXT_FUNC" ]; then END_LINE=$((NEXT_FUNC - 1)); else END_LINE=$(wc -l < "$FILE_PATH"); fi
+        BODY=$(sed -n "${line_num},${END_LINE}p" "$FILE_PATH")
+        # Check if body has any assertion, or hands t to a helper named like one
+        # (requireFileContent(t, ...), assertGolden(t, ...)).
+        if ! grep -qE '(^|[^A-Za-z0-9_.])(require|assert|expect|check|verify|must|want)[A-Za-z0-9_]*\((t|tb)[,)]' <<< "$BODY" &&
+           ! grep -qE '(assert\.|require\.|\.Error\(|\.NoError\(|\.Nil\(|\.NotNil\(|\.Contains\(|\.Equal\(|\.True\(|\.False\(|if .* != |if .* == |t\.Fatal|t\.Errorf)' <<< "$BODY"; then
             ISSUES="${ISSUES}\n  - ${func_name} (line ${line_num}): No assertions found. t.Log() is not a test."
         fi
     done <<< "$FUNCS"
 
-    # Tests that don't call any function (only setup, no exercise)
-    # Check if test file imports the package it's supposed to test
-    PKG_DIR=$(dirname "$FILE_PATH")
-    SRC_FILES=$(find "$PKG_DIR" -maxdepth 1 -name '*.go' ! -name '*_test.go' 2>/dev/null)
-    if [ -n "$SRC_FILES" ]; then
-        # Extract exported symbols from source files
-        SYMBOLS=$(grep -ohE '^func ([A-Z][a-zA-Z0-9]*)' $SRC_FILES 2>/dev/null | awk '{print $2}' | sort -u)
-        SYMBOLS="$SYMBOLS $(grep -ohE '^type ([A-Z][a-zA-Z0-9]*)' $SRC_FILES 2>/dev/null | awk '{print $2}' | sort -u)"
-        if [ -n "$SYMBOLS" ]; then
-            FOUND_REF=false
-            for sym in $SYMBOLS; do
-                if grep -q "$sym" "$FILE_PATH" 2>/dev/null; then
-                    FOUND_REF=true
-                    break
-                fi
-            done
-            if [ "$FOUND_REF" = false ]; then
-                ISSUES="${ISSUES}\n  - Test file doesn't reference any exported symbol from the package under test"
+    # A test that uses nothing from its own package. Any package-level name
+    # counts, exported or not, since tests inside the package may use them all;
+    # so does a name from a sibling test file, whose helper may do the work.
+    # Files without a test function (shared helpers, export_test.go) are skipped.
+    if grep -qE '^func (Test|Benchmark|Fuzz|Example)' "$FILE_PATH"; then
+        PKG_NAMES=""
+        for src in "$(dirname "$FILE_PATH")"/*.go; do
+            [ -f "$src" ] || continue
+            [ "$src" -ef "$FILE_PATH" ] && continue
+            PKG_NAMES="$PKG_NAMES
+$(go_package_names "$src")"
+        done
+        # No non-test source in the folder: nothing to compare with.
+        HAS_SRC=$(find "$(dirname "$FILE_PATH")" -maxdepth 1 -name '*.go' ! -name '*_test.go' 2>/dev/null | head -1)
+        PKG_NAMES=$(printf '%s\n' "$PKG_NAMES" | grep -vE '^(_|init|main|(Test|Benchmark|Fuzz|Example).*)?$' | LC_ALL=C sort -u)
+        if [ -n "$HAS_SRC" ] && [ -n "$PKG_NAMES" ]; then
+            USED=$(sed -e 's/"[^"]*"//g' -e 's://.*$::' "$FILE_PATH" |
+                LC_ALL=C tr -cs 'A-Za-z0-9_' '\n' | LC_ALL=C sort -u |
+                LC_ALL=C comm -12 - <(printf '%s\n' "$PKG_NAMES") | head -1)
+            if [ -z "$USED" ]; then
+                ISSUES="${ISSUES}\n  - Test file doesn't reference any package-level name from the package under test"
             fi
         fi
     fi
@@ -111,9 +133,14 @@ if [[ "$FILE_PATH" == *.test.* ]] || [[ "$FILE_PATH" == *.spec.* ]]; then
                 [ -z "$block_line" ] && continue
                 LNUM=$(echo "$block_line" | cut -d: -f1)
                 LABEL=$(echo "$block_line" | sed "s/^[0-9]*://" | head -c 80)
-                # Check next 60 lines for assertions (window covers realistic integration-style setups)
-                BODY=$(sed -n "${LNUM},$((LNUM + 60))p" "$FILE_PATH" | head -60)
-                if ! echo "$BODY" | grep -qE '(expect\(|assert\.|\.toBe|\.toEqual|\.toThrow|\.toHaveBeenCalled|\.rejects|\.resolves|\.toContain|\.toMatch|\.toHaveLength)'; then
+                # Scan the next 150 lines for assertions. A true end-of-block scan
+                # (matching the closing brace at the it(-line's indent) is fragile in
+                # POSIX-shell awk given JS/TS brace nesting inside template literals
+                # and regexes, so the window is widened instead: 150 lines comfortably
+                # covers real integration-style setups (a 100-line-deep assertion was
+                # observed missed at the old 60-line window).
+                BODY=$(sed -n "${LNUM},$((LNUM + 150))p" "$FILE_PATH" | head -150)
+                if ! grep -qE '(expect\(|assert\.|\.toBe|\.toEqual|\.toThrow|\.toHaveBeenCalled|\.rejects|\.resolves|\.toContain|\.toMatch|\.toHaveLength)' <<< "$BODY"; then
                     ISSUES="${ISSUES}\n  - line ${LNUM}: ${LABEL} — no assertions found in test block"
                 fi
             done <<< "$BLOCKS"
@@ -124,11 +151,43 @@ if [[ "$FILE_PATH" == *.test.* ]] || [[ "$FILE_PATH" == *.spec.* ]]; then
             # they don't import source units; they run the assembled output.
             SRC_NAME=$(basename "$FILE_PATH" | sed -E 's/\.(test|spec)\./\./')
             SRC_MODULE=$(echo "$SRC_NAME" | sed 's/\.[^.]*$//')
-            if ! grep -qE "from ['\"].*${SRC_MODULE}(\.m?[jt]sx?)?['\"]" "$FILE_PATH" 2>/dev/null; then
-                if ! grep -qE "require\(['\"].*${SRC_MODULE}(\.m?[jt]sx?)?['\"]\)" "$FILE_PATH" 2>/dev/null; then
-                    if ! grep -qE "(execFileSync|spawnSync|spawn|execSync)\b[^)]*dist/" "$FILE_PATH" 2>/dev/null; then
-                        ISSUES="${ISSUES}\n  - Test file doesn't import the module under test (${SRC_MODULE})"
-                    fi
+            # Multi-dot spec stems (e.g. CheckoutForm.i18n.spec.tsx -> stem
+            # "CheckoutForm.i18n") describe what the spec covers, not a real
+            # module name: the trailing segment can never appear in an import path.
+            # Try the full stem first, then progressively strip trailing .segments
+            # (CheckoutForm.i18n -> CheckoutForm) until one matches or
+            # no dots remain. Recognize both static `from '...'` imports and dynamic
+            # `await import('...')` (vi.mock-style; the opening quote is consumed by
+            # either alternative so the following [^'"]* can walk the module path).
+            CANDIDATE="$SRC_MODULE"
+            IMPORT_FOUND=false
+            while true; do
+                if grep -qE "(from ['\"]|import\(['\"])[^'\"]*${CANDIDATE}(\.m?[jt]sx?)?['\"]" "$FILE_PATH" 2>/dev/null; then
+                    IMPORT_FOUND=true; break
+                fi
+                if grep -qE "require\(['\"][^'\"]*${CANDIDATE}(\.m?[jt]sx?)?['\"]\)" "$FILE_PATH" 2>/dev/null; then
+                    IMPORT_FOUND=true; break
+                fi
+                case "$CANDIDATE" in
+                    *.*) CANDIDATE="${CANDIDATE%.*}" ;;
+                    *) break ;;
+                esac
+            done
+            # A test may be named after a topic (path-patterns.test.js) and import
+            # other local modules. That is fine unless a module of that name exists.
+            if [ "$IMPORT_FOUND" = false ] &&
+               grep -qE "(from |import |import\(|require\()['\"](\.{1,2}/|@/|~/)" "$FILE_PATH" 2>/dev/null; then
+                TEST_DIR=$(dirname "$FILE_PATH")
+                IMPORT_FOUND=true
+                for dir in "$TEST_DIR" "$TEST_DIR/.." "$TEST_DIR/../src" "$TEST_DIR/../lib"; do
+                    for ext in ts tsx js jsx mjs cjs; do
+                        [ -f "$dir/$CANDIDATE.$ext" ] && IMPORT_FOUND=false
+                    done
+                done
+            fi
+            if [ "$IMPORT_FOUND" = false ]; then
+                if ! grep -qE "(execFileSync|spawnSync|spawn|execSync)\b[^)]*dist/" "$FILE_PATH" 2>/dev/null; then
+                    ISSUES="${ISSUES}\n  - Test file doesn't import the module under test (${SRC_MODULE})"
                 fi
             fi
             ;;

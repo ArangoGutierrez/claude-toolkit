@@ -41,6 +41,40 @@ CLAUDE_EXCLUDES=(
   .pytest_cache/
 )
 
+# Backup scope is config only. Runtime data that regenerates (venvs, caches,
+# shell snapshots, file history) and session transcripts (projects/, the
+# largest part of ~/.claude) stay out of the pre-deploy tarball. Bare names
+# match at any depth in both archive roots (.claude and .cursor).
+BACKUP_EXCLUDES=(
+  panel/.venv
+  .pytest_cache
+  __pycache__
+  cache
+  shell-snapshots
+  paste-cache
+  file-history
+  projects
+  # IDE lock and socket state; a sandboxed reader is denied it, which made tar
+  # abort the whole backup.
+  ide
+  # Cursor's installed extensions and MCP server packages, and its local
+  # ai-tracking database: Cursor reinstalls or regenerates them, so they are
+  # not config. About 0.8 GB uncompressed on 2026-12-03, most of each backup.
+  .cursor/extensions
+  .cursor/mcp-servers
+  .cursor/ai-tracking
+)
+
+# Keep the newest BACKUP_KEEP backup tarballs; older ones are deleted once a new
+# one is written. Before this every deploy added 30 MB to 1.3 GB and nothing
+# removed them (7.6 GB on 2026-12-03). DOTFILES_BACKUP_KEEP overrides; 0 keeps all.
+BACKUP_KEEP="${DOTFILES_BACKUP_KEEP:-10}"
+
+# The tar that writes the backup; the tests point DOTFILES_BACKUP_TAR at a stub.
+# GNU tar (Linux) and bsdtar (macOS) give exit 1 different meanings, so
+# do_backup reads its --version to tell them apart.
+BACKUP_TAR="${DOTFILES_BACKUP_TAR:-/usr/bin/tar}"
+
 CURSOR_EXCLUDES=(
   .git/
   .DS_Store
@@ -58,10 +92,10 @@ CURSOR_EXCLUDES=(
   skills/
 )
 
-# --- Overlay exclusions (a local overlay repo owns its tracked .claude paths) ---
+# --- Overlay exclusions (a local overlay repo owns its tracked .claude and .cursor paths) ---
 # scripts/deploy-overlay.local (untracked; see .gitignore) holds ONE line: the
-# absolute path of a sibling repo whose tracked .claude/ paths must never be
-# deployed from THIS repo (the overlay owns them). The exclusion set is
+# absolute path of a sibling repo whose tracked .claude/ and .cursor/ paths must
+# never be deployed from THIS repo (the overlay owns them). The exclusion set is
 # computed LIVE from the overlay's git index at deploy time — never a
 # snapshot. Fail-closed: a configured-but-unresolvable overlay aborts the
 # deploy (exit 4); an absent pointer is a no-op (upstream-only installs).
@@ -72,8 +106,9 @@ CURSOR_EXCLUDES=(
 # it means in a manifest at its root ($OVERLAY_DELETIONS_MANIFEST) — versioned
 # in the overlay beside the deletions it describes, never machine-local state.
 OVERLAY_DELETIONS_MANIFEST=".claude-deploy-deletions"
-OVERLAY_EXCLUDE_FILE=""
-trap 'rm -f "${OVERLAY_EXCLUDE_FILE:-}"' EXIT
+OVERLAY_EXCLUDE_FILE=""        # rsync patterns for .claude/
+OVERLAY_CURSOR_EXCLUDE_FILE="" # rsync patterns for .cursor/
+trap 'rm -f "${OVERLAY_EXCLUDE_FILE:-}" "${OVERLAY_CURSOR_EXCLUDE_FILE:-}"' EXIT
 
 build_overlay_excludes() {
   local pointer="$SCRIPT_DIR/deploy-overlay.local"
@@ -84,19 +119,31 @@ build_overlay_excludes() {
     echo "ERROR: overlay pointer $pointer names a missing directory: '$overlay_repo'" >&2
     exit 4
   fi
+  # An overlay must track something under .claude/; .cursor/ paths are optional.
+  # Line checks on $listing use [[ ]] patterns: macOS /bin/bash 3.2 writes a
+  # here-string to a temp file, which a sandbox can refuse.
   local listing
-  if ! listing="$(git -C "$overlay_repo" ls-files '.claude/*' 2>/dev/null)" || [[ -z "$listing" ]]; then
-    echo "ERROR: overlay repo $overlay_repo: 'git ls-files .claude/*' failed or returned nothing — refusing to deploy over overlay-owned paths" >&2
+  listing="$(git -C "$overlay_repo" ls-files -- '.claude/*' '.cursor/*' 2>/dev/null)" || listing=""
+  if [[ $'\n'"$listing" != *$'\n'.claude/* ]]; then
+    echo "ERROR: overlay repo $overlay_repo: 'git ls-files .claude/*' failed or returned nothing; refusing to deploy over overlay-owned paths" >&2
     exit 4
   fi
   OVERLAY_EXCLUDE_FILE="$(mktemp "${TMPDIR:-/tmp}/deploy-overlay.XXXXXX")"
-  # Anchor every pattern at the transfer root (leading /): an unanchored
-  # rsync pattern matches at ANY depth and would over-exclude same-named
-  # deeper files (e.g. /rules/x.md must not shadow team/rules/x.md).
-  printf '%s\n' "$listing" | sed -e 's|^\.claude/|/|' > "$OVERLAY_EXCLUDE_FILE"
+  OVERLAY_CURSOR_EXCLUDE_FILE="$(mktemp "${TMPDIR:-/tmp}/deploy-overlay-cursor.XXXXXX")"
+  # Each tree gets its own list, anchored at that tree's transfer root (leading
+  # /): an unanchored rsync pattern matches at ANY depth and would over-exclude
+  # same-named deeper files (e.g. /rules/x.md must not shadow team/rules/x.md).
+  printf '%s\n' "$listing" | sed -n -e 's|^\.claude/|/|p' > "$OVERLAY_EXCLUDE_FILE"
+  printf '%s\n' "$listing" | sed -n -e 's|^\.cursor/|/|p' > "$OVERLAY_CURSOR_EXCLUDE_FILE"
   local n
-  n="$(wc -l < "$OVERLAY_EXCLUDE_FILE" | tr -d ' ')"
-  echo ">> overlay: excluding $n overlay-owned paths (from $overlay_repo)"
+  if ! $CURSOR_ONLY; then
+    n="$(wc -l < "$OVERLAY_EXCLUDE_FILE" | tr -d ' ')"
+    echo ">> overlay: excluding $n overlay-owned paths in .claude/ (from $overlay_repo)"
+  fi
+  if ! $CLAUDE_ONLY; then
+    n="$(wc -l < "$OVERLAY_CURSOR_EXCLUDE_FILE" | tr -d ' ')"
+    echo ">> overlay: excluding $n overlay-owned paths in .cursor/ (from $overlay_repo)"
+  fi
   append_overlay_deletions "$overlay_repo" "$listing"
 }
 
@@ -104,32 +151,36 @@ build_overlay_excludes() {
 # one repo-relative path per line; blank lines and lines whose first non-space
 # character is '#' are ignored (gitignore's comment rule, so a '#' inside a
 # filename is never mistaken for one). Entries must name a path under .claude/
-# and must not traverse upward — an exclude list that reaches arbitrary paths
-# would silently shadow unrelated files, so a bad entry aborts fail-closed.
+# or .cursor/ and must not traverse upward: an exclude list that reaches
+# arbitrary paths would silently shadow unrelated files, so a bad entry aborts
+# fail-closed. Each entry goes to its own tree's exclude file.
 append_overlay_deletions() {
   local overlay_repo="$1" listing="$2"
   local manifest="$overlay_repo/$OVERLAY_DELETIONS_MANIFEST"
   [[ -f "$manifest" ]] || return 0
-  local line entry declared=0
+  local line entry exclude_file declared=0
   # `|| [[ -n "$line" ]]` so a final line without a trailing newline still counts.
   while IFS= read -r line || [[ -n "$line" ]]; do
     entry="$(printf '%s' "$line" | sed -e 's/^[[:space:]]*//' -e 's/[[:space:]]*$//')"
     [[ -z "$entry" || "${entry:0:1}" == "#" ]] && continue
-    if [[ "$entry" != .claude/?* ]]; then
-      echo "ERROR: overlay deletion manifest $manifest: entry must start with '.claude/': '$entry'" >&2
-      exit 4
-    fi
+    case "$entry" in
+      .claude/?*) exclude_file="$OVERLAY_EXCLUDE_FILE" ;;
+      .cursor/?*) exclude_file="$OVERLAY_CURSOR_EXCLUDE_FILE" ;;
+      *)
+        echo "ERROR: overlay deletion manifest $manifest: entry must start with '.claude/' or '.cursor/': '$entry'" >&2
+        exit 4 ;;
+    esac
     case "/$entry/" in
       */../*)
         echo "ERROR: overlay deletion manifest $manifest: entry must not contain '..': '$entry'" >&2
         exit 4 ;;
     esac
-    if printf '%s\n' "$listing" | grep -qxF "$entry"; then
+    if [[ $'\n'"$listing"$'\n' == *$'\n'"$entry"$'\n'* ]]; then
       echo "WARNING: overlay deletion manifest lists a still-tracked path: $entry" >&2
     fi
     # Same leading-slash anchoring the tracked paths get: an unanchored rsync
     # pattern matches at ANY depth and would over-exclude same-named files.
-    printf '%s\n' "${entry#.claude}" >> "$OVERLAY_EXCLUDE_FILE"
+    printf '/%s\n' "${entry#*/}" >> "$exclude_file"
     declared=$((declared + 1))
   done < "$manifest"
   if [[ $declared -gt 0 ]]; then
@@ -238,13 +289,67 @@ do_backup() {
     return
   fi
 
+  local gnu_tar=false
+  case "$("$BACKUP_TAR" --version 2>/dev/null || true)" in
+    *"GNU tar"*) gnu_tar=true ;;
+  esac
+
+  local tar_opts=()
+  # Live sessions change files under ~/.claude while tar reads them, and GNU tar
+  # prints one line per such file. bsdtar rejects this flag.
+  if $gnu_tar; then
+    tar_opts+=(--warning=no-file-changed)
+  fi
+  for pattern in "${BACKUP_EXCLUDES[@]}"; do
+    tar_opts+=(--exclude "$pattern")
+  done
+
   echo ">> Backing up to $tarball"
   if $DRY_RUN; then
-    echo "   [dry-run] Would create tarball of: ${tar_args[*]}"
+    echo "   [dry-run] Would create tarball of: ${tar_args[*]} (excluding: ${BACKUP_EXCLUDES[*]})"
   else
-    (cd "$HOME" && /usr/bin/tar czf "$tarball" "${tar_args[@]}")
+    # -C, not a cd: a failed cd returns 1, which would pass for GNU tar's 1.
+    local rc=0
+    "$BACKUP_TAR" czf "$tarball" -C "$HOME" "${tar_opts[@]}" "${tar_args[@]}" || rc=$?
+    if [[ $rc -eq 1 ]] && $gnu_tar; then
+      # GNU tar's 1 means "some files differ": they changed while it read them,
+      # and the archive is still written. bsdtar's 1, and any other code, is an error.
+      echo "   WARNING: files changed while tar read them (GNU tar exit 1); the archive is written, changed files may be partial" >&2
+    elif [[ $rc -ne 0 ]]; then
+      echo "ERROR: backup failed: tar exited $rc; nothing deployed (--force skips the backup)" >&2
+      exit "$rc"
+    fi
     echo "   Backup created: $tarball"
   fi
+  prune_backups "$backup_dir"
+}
+
+# Delete all but the newest BACKUP_KEEP dotfiles-backup-<stamp>.tar.gz in <dir>.
+# The timestamped names sort by time, and only that exact name shape is
+# touched. In dry-run the backup it would have written counts as a kept one.
+prune_backups() {
+  local dir="$1" keep="$BACKUP_KEEP" f
+  if ! [[ "$keep" =~ ^[0-9]+$ ]]; then
+    echo "   DOTFILES_BACKUP_KEEP='$keep' is not a number; no backups pruned" >&2
+    return 0
+  fi
+  [[ "$keep" -eq 0 ]] && return 0
+  $DRY_RUN && keep=$((keep - 1))
+  local all=()
+  for f in "$dir"/dotfiles-backup-*.tar.gz; do
+    f="${f##*/}"
+    [[ "$f" =~ ^dotfiles-backup-[0-9]{8}-[0-9]{6}\.tar\.gz$ ]] && all+=("$f")
+  done
+  local drop=$(( ${#all[@]} - keep ))
+  [[ $drop -gt 0 ]] || return 0
+  for f in "${all[@]:0:$drop}"; do
+    if $DRY_RUN; then
+      echo "   [dry-run] Would prune $f"
+    else
+      /bin/rm -f -- "$dir/$f"
+      echo "   Pruned old backup: $f"
+    fi
+  done
 }
 
 # --- Deploy ---
@@ -287,8 +392,58 @@ deploy_cursor() {
   for pattern in "${CURSOR_EXCLUDES[@]}"; do
     exclude_args+=(--exclude "$pattern")
   done
+  if [[ -n "$OVERLAY_CURSOR_EXCLUDE_FILE" ]]; then
+    exclude_args+=(--exclude-from "$OVERLAY_CURSOR_EXCLUDE_FILE")
+  fi
+  # mcp.json is merged below; --delete still copies the repo file whole.
+  $DELETE || exclude_args+=(--exclude /mcp.json)
 
   run_rsync "$src" "$dest" "${exclude_args[@]}"
+  if overlay_owns_cursor_mcp; then
+    # The merge lets a repo server replace the live one of the same name, so
+    # merging here would override the overlay's server until it deploys again.
+    echo "   mcp.json is overlay-owned; not merged"
+  elif ! $DELETE; then
+    merge_cursor_mcp
+  fi
+}
+
+# True when the overlay tracks .cursor/mcp.json or declares it deleted. Its
+# exclude pattern keeps rsync off the file; this keeps the merge off it too.
+overlay_owns_cursor_mcp() {
+  [[ -n "$OVERLAY_CURSOR_EXCLUDE_FILE" ]] && grep -qxF /mcp.json "$OVERLAY_CURSOR_EXCLUDE_FILE"
+}
+
+# Cursor and other tools add servers to the live mcp.json, and a whole-file
+# copy dropped them. A repo server replaces the live one of the same name; a
+# live-only server stays.
+merge_cursor_mcp() {
+  local src="$REPO_DIR/.cursor/mcp.json" dest="$HOME/.cursor/mcp.json"
+  [[ -f "$src" ]] || return 0
+  if $DRY_RUN; then
+    echo "   [dry-run] Would merge $src into $dest"
+    return 0
+  fi
+  python3 - "$src" "$dest" <<'PYEOF'
+import json, os, sys, tempfile
+src, dest = sys.argv[1], sys.argv[2]
+repo = json.load(open(src))
+live = json.load(open(dest)) if os.path.exists(dest) else {}
+servers = dict(live.get("mcpServers", {}))
+servers.update(repo.get("mcpServers", {}))
+kept = len(servers) - len(repo.get("mcpServers", {}))
+merged = dict(live)
+merged.update(repo)
+merged["mcpServers"] = servers
+mode = os.stat(dest).st_mode & 0o777 if os.path.exists(dest) else 0o644
+fd, tmp = tempfile.mkstemp(dir=os.path.dirname(dest), prefix=".mcp.json.")
+with os.fdopen(fd, "w") as f:
+    json.dump(merged, f, indent=2)
+    f.write("\n")
+os.chmod(tmp, mode)
+os.replace(tmp, dest)
+print("   Merged mcp.json: %d server(s) from the repo, %d kept from live" % (len(servers) - kept, kept))
+PYEOF
 }
 
 # --- Verification ---
@@ -316,7 +471,9 @@ verify() {
     fi
   done
 
-  # Check hooks are executable
+  # Check hooks are executable. settings.json and hooks.json run each hook by
+  # path, so every file needs the exec bit except Markdown docs (*.md, such as
+  # README.md), which are never run. Any other file type is still checked.
   local hook_dirs=()
   if ! $CURSOR_ONLY && [[ -d "$HOME/.claude/hooks" ]]; then
     hook_dirs+=("$HOME/.claude/hooks")
@@ -333,7 +490,7 @@ verify() {
         echo "   WARN $hook (not executable)"
         errors=$((errors + 1))
       fi
-    done < <(/usr/bin/find "$hdir" -type f -print0 2>/dev/null)
+    done < <(/usr/bin/find "$hdir" -type f ! -name '*.md' -print0 2>/dev/null)
   done
 
   # Validate JSON files
@@ -374,9 +531,9 @@ fi
 echo ""
 
 do_backup
+build_overlay_excludes
 
 if ! $CURSOR_ONLY; then
-  build_overlay_excludes
   deploy_claude
 fi
 if ! $CLAUDE_ONLY; then

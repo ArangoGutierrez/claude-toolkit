@@ -130,14 +130,14 @@ const pipeline = async (items, ...stages) => Promise.all(
         return null
       }
     }
-    return value
+    return copy(value)
   }),
 )
 
 const parallel = async (thunks) => Promise.all(
   (thunks || []).map(async (t) => {
     try {
-      return await t()
+      return copy(await t())
     } catch (_e) {
       return null
     }

@@ -700,7 +700,41 @@ expect "fanout-refuted-drop: the Summarize output reaches out.summary_lead verba
   '.return.summary_lead == "One finding did not survive refutation."' fanout-refuted-drop
 
 # ---------------------------------------------------------------------------
-# Case 19: a returned cluster actually STAMPS root_cause onto the findings it
+# Case 19: a dead refuter keeps ITS finding, and only its finding.
+#
+# Verify pairs each verdict with the finding it judged. Three must-fix
+# findings: the first refuted, the second with a dead refuter (no fixture
+# entry, so the harness returns null), the third kept. If the pairing slips,
+# the refutation lands on the wrong finding or a dead refuter swallows a
+# neighbour's verdict.
+# ---------------------------------------------------------------------------
+cat > "$TMP/fanout-dead-refuter.json" <<EOF
+{"args": $RARGS,
+ "agent": {"default": null,
+   "byLabel": {
+     "review:bug-scan": {"findings": [
+       {"file":"src/refuted.js","line":1,"description":"the refuter kills this one","category":"bug","severity":"must-fix","reason":"ra"},
+       {"file":"src/dead.js","line":2,"description":"this refuter dies","category":"bug","severity":"must-fix","reason":"rb"},
+       {"file":"src/kept.js","line":3,"description":"the refuter keeps this one","category":"bug","severity":"must-fix","reason":"rc"}],
+      "degraded": false},
+     "score:bug-scan": {"scores": [{"id":0,"score":95,"rationale":"s0"},{"id":1,"score":95,"rationale":"s1"},{"id":2,"score":95,"rationale":"s2"}]},
+     "merge:dedupe": {"clusters": []},
+     "verify:src/refuted.js:1": {"refuted": true, "reason": "the guard three lines up covers it"},
+     "verify:src/kept.js:3": {"refuted": false, "reason": "the caller reaches it with nil"},
+     "summarize:body": {"thanks": "Thanks.", "summary_lead": "Lead."}}}}
+EOF
+run fanout-dead-refuter "$FANOUT"
+expect "fanout-dead-refuter: the refuted finding does not post" \
+  '[.return.findings[] | select(.file == "src/refuted.js")] | length == 0' fanout-dead-refuter
+expect "fanout-dead-refuter: the dead refuter's finding and the kept one both post" \
+  '(.return.findings | length == 2) and ([.return.findings[] | select(.file == "src/dead.js" or .file == "src/kept.js")] | length == 2)' fanout-dead-refuter
+expect "fanout-dead-refuter: the dead refuter is recorded as degraded, under its own finding" \
+  '.return.degradedReviewers | index("verify:src/dead.js:2 (refuter returned no result; finding kept unverified)") != null' fanout-dead-refuter
+expect "fanout-dead-refuter: counts say one refuted and two posting" \
+  '.return.counts.refuted == 1 and .return.counts.posting == 2' fanout-dead-refuter
+
+# ---------------------------------------------------------------------------
+# Case 20: a returned cluster actually STAMPS root_cause onto the findings it
 # names, and onto nothing else. Merge launching was pinned by the agent count
 # in case 9; its effect was not, so deleting the assignment inside applyClusters
 # left the suite green and the payload builder went on folding nothing.
@@ -737,6 +771,69 @@ expect "fanout-merge-cluster: clustering drops nothing from the posted list" \
   '(.return.findings | length) == 3 and .return.counts.posting == 3' fanout-merge-cluster
 expect "fanout-merge-cluster: the fold count reaches the log" \
   '.logs | index("pr-review-fanout: merge folded 1 duplicate finding(s) into siblings") != null' fanout-merge-cluster
+
+# ---------------------------------------------------------------------------
+# Case: the 50-79 band comes back as subThreshold instead of being discarded.
+# Across 8 real reviews only one finding cleared 80, and the substance of 7 of
+# the posted reviews came from findings the operator dug out of the journal at
+# 50-79, including an unanswered RBAC escalation every scorer had discounted.
+# The workflow still posts only >= 80; the band is returned for the operator to
+# verify, never posted by the workflow itself.
+# ---------------------------------------------------------------------------
+cat > "$TMP/fanout-subthreshold.json" <<EOF
+{"args": $FARGS,
+ "agent": {"default": null,
+   "byLabel": {
+     "review:bug-scan": {"findings": [
+       {"file":"deploy/rbac.yaml","line":33,"description":"role grants escalate","category":"security","severity":"must-fix","reason":"verb escalate on roles"},
+       {"file":"src/high.js","line":7,"description":"nil deref","category":"bug","severity":"must-fix","reason":"cfg may be empty"}],
+      "degraded": false},
+     "summarize:body": {"thanks": "Thanks for this.", "summary_lead": ""}},
+   "byLabelPrefix": {
+     "score:": {"scores": [{"id":0,"score":60,"rationale":"repeat"},{"id":1,"score":85,"rationale":"real"}]},
+     "verify:": {"refuted": false, "reason": "the path reaches it"}}}}
+EOF
+run fanout-subthreshold "$FANOUT"
+expect "fanout-subthreshold: exactly one finding in the 50-79 band" \
+  '(.return.subThreshold | type) == "array" and (.return.subThreshold | length == 1)' fanout-subthreshold
+expect "fanout-subthreshold: the band entry is the 60, not the 85" \
+  '.return.subThreshold[0].score == 60' fanout-subthreshold
+expect "fanout-subthreshold: the band entry carries exactly the fields the operator verifies from" \
+  '.return.subThreshold[0] == {"file":"deploy/rbac.yaml","line":33,"description":"role grants escalate","severity":"must-fix","score":60,"reviewer":"bug-scan","reason":"verb escalate on roles"}' fanout-subthreshold
+expect "fanout-subthreshold: the 85 still posts and the 60 does not" \
+  '(.return.findings | length == 1) and .return.findings[0].file == "src/high.js"' fanout-subthreshold
+
+# ---------------------------------------------------------------------------
+# Case: band edges and order. 50 is in, 80 is out (it posts), 49 is out, and the
+# band is sorted by score descending so the operator reads the likeliest first.
+# Input order is deliberately not score order.
+# ---------------------------------------------------------------------------
+cat > "$TMP/fanout-subthreshold-edges.json" <<EOF
+{"args": $FARGS,
+ "agent": {"default": null,
+   "byLabel": {
+     "review:bug-scan": {"findings": [
+       {"file":"src/s49.js","line":1,"description":"d49","category":"bug","severity":"consider","reason":"r49"},
+       {"file":"src/s50.js","line":2,"description":"d50","category":"bug","severity":"consider","reason":"r50"},
+       {"file":"src/s70.js","line":3,"description":"d70","category":"bug","severity":"should-fix","reason":"r70"},
+       {"file":"src/s80.js","line":4,"description":"d80","category":"bug","severity":"consider","reason":"r80"},
+       {"file":"src/s79.js","line":5,"description":"d79","category":"bug","severity":"consider","reason":"r79"}],
+      "degraded": false},
+     "summarize:body": {"thanks": "Thanks for this.", "summary_lead": ""}},
+   "byLabelPrefix": {
+     "score:": {"scores": [{"id":0,"score":49},{"id":1,"score":50},{"id":2,"score":70},{"id":3,"score":80},{"id":4,"score":79}]},
+     "verify:": {"refuted": false, "reason": "the path reaches it"}}}}
+EOF
+run fanout-subthreshold-edges "$FANOUT"
+expect "fanout-subthreshold-edges: 79, 70 and 50 are in the band, in that order" \
+  '[.return.subThreshold[].score] == [79, 70, 50]' fanout-subthreshold-edges
+expect "fanout-subthreshold-edges: the band is keyed to the right findings" \
+  '[.return.subThreshold[].file] == ["src/s79.js", "src/s70.js", "src/s50.js"]' fanout-subthreshold-edges
+
+# The abort path returns the same field, so a caller reading subThreshold never
+# has to branch on whether the review ran.
+expect "fanout-all-dead: return carries subThreshold as an empty array" \
+  '(.return.subThreshold | type) == "array" and (.return.subThreshold | length == 0)' fanout-all-dead
 
 echo "---"; echo "pass=$pass fail=$fail"
 [ "$fail" -eq 0 ]

@@ -6,6 +6,9 @@ Subcommands shipped so far:
 - dispatch          (Phase 3b — langchain-provider-backed panelist dispatch)
 - build-prompt      (blinded panelist prompt body)
 - stats             (per-panelist dissent-rate health metric)
+- veto-score        (blinded HTTP-classifier veto signal for one question)
+- run               (parallel fan-out of every external seat, one budget)
+- advise            (background non-gating panel for a hook's questions)
 
 Subcommands planned for later phases:
 - record-userpick   (Phase 6)
@@ -13,6 +16,7 @@ Subcommands planned for later phases:
 - tune              (Phase 7 — NAT Eval-backed)
 """
 import argparse
+import os
 import sys
 from pathlib import Path
 
@@ -73,6 +77,8 @@ def _persona_blind_problems(panelists) -> list[str]:
 
 
 def main(argv: list[str] | None = None) -> int:
+    from panel.envfile import load_panel_env
+    load_panel_env()
     parser = argparse.ArgumentParser(
         prog="panel", description="validate-recommendation panel CLI"
     )
@@ -97,6 +103,14 @@ def main(argv: list[str] | None = None) -> int:
         "--question-id", default=None,
         help="Optional canonical id for this question; recorded in the decisions.jsonl telemetry row for later join",
     )
+    agg.add_argument(
+        "--veto-signal", default=None,
+        help="This question's veto signal file (default: <verdicts-dir>/veto.signal); deleted after reading",
+    )
+    agg.add_argument(
+        "--question-file", default=None,
+        help="The build-prompt question JSON; lets aggregate reject a veto signal scored for another question",
+    )
 
     lint = sub.add_parser("lint-config", help="Validate panel config.yml")
     lint.add_argument(
@@ -118,6 +132,10 @@ def main(argv: list[str] | None = None) -> int:
         "--prompt-file", required=True, help="Templated user prompt body"
     )
     disp.add_argument("--output", required=True, help="Verdict file output path")
+    disp.add_argument(
+        "--question-file", default=None,
+        help="The build-prompt question JSON (required by http-classifier seats)",
+    )
 
     bp = sub.add_parser(
         "build-prompt", help="Build a panelist prompt body (blinded per config)"
@@ -140,6 +158,40 @@ def main(argv: list[str] | None = None) -> int:
     )
     st.add_argument("--min-n", type=int, default=20, help="Minimum votes before flagging")
 
+    vs = sub.add_parser(
+        "veto-score",
+        help="Score one question with the veto model (blinded) and write the signal file",
+    )
+    vs.add_argument(
+        "--config", default=None,
+        help="Path to config.yml (default: ~/.claude/panel/config.yml)",
+    )
+    vs.add_argument(
+        "--question-file", required=True,
+        help="The build-prompt question JSON; only question and options are read",
+    )
+    vs.add_argument("--output", required=True, help="Signal file path (<workdir>/veto.signal)")
+
+    rn = sub.add_parser(
+        "run", help="Dispatch every enabled external seat in parallel under one budget",
+    )
+    rn.add_argument("--config", default=None)
+    rn.add_argument("--question-file", required=True, help="The build-prompt question JSON")
+    rn.add_argument("--workdir", required=True, help="Per-question dir for prompts and verdicts")
+    rn.add_argument("--budget-seconds", type=float, default=None,
+                    help="Override run.budget_seconds for this call")
+    rn.add_argument("--aggregate", action="store_true",
+                    help="Also print the directive JSON (all seats must be external)")
+    rn.add_argument("--question-id", default=None)
+
+    adv = sub.add_parser(
+        "advise", help="Panel every marked question of a hook input; write advice JSON",
+    )
+    adv.add_argument("--config", default=None)
+    adv.add_argument("--hook-input", required=True, help="The PreToolUse hook JSON")
+    adv.add_argument("--workdir", required=True)
+    adv.add_argument("--output", required=True, help="Advice file path")
+
     args = parser.parse_args(argv)
 
     if args.cmd == "aggregate":
@@ -148,6 +200,8 @@ def main(argv: list[str] | None = None) -> int:
         print(aggregate(
             str(cfg_path), args.verdicts_dir, args.recommended_label,
             question_id=args.question_id,
+            veto_signal=args.veto_signal,
+            question_file=args.question_file,
         ))
         return 0
 
@@ -173,6 +227,20 @@ def main(argv: list[str] | None = None) -> int:
             extra = f"model={p.model}" if p.model else f"subagent={p.subagent_type}"
             blind = ", blind" if p.blind else ""
             print(f"  - {p.id} (role={p.role}, backend={p.backend}, {extra}{blind})")
+        v = cfg.veto
+        if v.enabled:
+            raw = os.environ.get("CLAUDE_PANEL_VETO_ENDPOINT") or v.base_url
+            if raw:
+                from urllib.parse import urlparse
+                u = urlparse(raw)
+                # Scheme and host only: the path and any query stay out of
+                # the transcript.
+                endpoint = f"{u.scheme}://{u.hostname}" + (f":{u.port}" if u.port else "")
+            else:
+                endpoint = "unset: set veto.base_url or $CLAUDE_PANEL_VETO_ENDPOINT"
+            print(f"  veto: enabled ({v.mode}), model={v.model}, endpoint={endpoint}")
+        else:
+            print("  veto: disabled")
         return 0
 
     if args.cmd == "dispatch":
@@ -183,29 +251,22 @@ def main(argv: list[str] | None = None) -> int:
             persona_path=args.persona,
             prompt_file=args.prompt_file,
             output=args.output,
+            question_file=args.question_file,
         )
 
     if args.cmd == "build-prompt":
         import json as _json
         from panel.config import load_config
-        from panel.prompt import build_prompt_body
+        from panel.run import build_prompt
         cfg = load_config(args.config or _default_config_path())
         match = [p for p in cfg.panelists if p.id == args.panelist]
         if not match:
             print(f"panel: no such panelist: {args.panelist}", file=sys.stderr)
             return 1
         payload = _json.loads(Path(args.question_file).read_text(encoding="utf-8"))
-        blinded = match[0].blind
-        body = build_prompt_body(
-            payload["question"],
-            [(o["label"], o["description"]) for o in payload["options"]],
-            payload.get("recommended_label", ""),
-            # A blinded panelist must never receive the reasoning. Drop it here;
-            # build_prompt_body refuses the build outright if it arrives anyway.
-            "" if blinded else payload.get("reasoning", "(no reasoning supplied)"),
-            blind=blinded,
-        )
-        Path(args.output).write_text(body, encoding="utf-8")
+        # A blinded panelist never receives the reasoning: build_prompt drops
+        # it, and build_prompt_body refuses the build if it arrives anyway.
+        Path(args.output).write_text(build_prompt(match[0], payload), encoding="utf-8")
         return 0
 
     if args.cmd == "stats":
@@ -224,5 +285,77 @@ def main(argv: list[str] | None = None) -> int:
             )
         return 0
 
+    if args.cmd == "veto-score":
+        return _veto_score(args)
+
+    if args.cmd == "advise":
+        from panel.config import ConfigError
+        from panel.advise import advise
+        try:
+            return advise(str(args.config or _default_config_path()), args.hook_input,
+                          args.workdir, args.output)
+        except ConfigError as e:
+            print(f"CONFIG ERROR: {e}", file=sys.stderr)
+            return 1
+
+    if args.cmd == "run":
+        from panel.config import ConfigError
+        from panel.run import main as run_main
+        if args.config is None:
+            args.config = str(_default_config_path())
+        try:
+            return run_main(args)
+        except ConfigError as e:
+            print(f"CONFIG ERROR: {e}", file=sys.stderr)
+            return 1
+
     parser.error(f"unknown command: {args.cmd}")
     return 2
+
+
+def _veto_score(args) -> int:
+    """Write <output> for one question, or nothing when the veto is disabled.
+
+    Exit 0 when the signal was written (ok or error) or the veto is off;
+    exit 1 only for an invalid caller-supplied path or config. Any stale
+    signal is removed first, so a failed run cannot leave the previous
+    question's signal behind for aggregate to read.
+    """
+    import json as _json
+    from panel.config import ConfigError, load_config
+    from panel.veto import score, write_signal
+
+    out = Path(args.output).expanduser()
+    try:
+        out.unlink()
+    except FileNotFoundError:
+        pass
+    except OSError as e:
+        print(f"panel: veto-score: cannot clear {out}: {e}", file=sys.stderr)
+        return 1
+
+    try:
+        cfg = load_config(args.config or _default_config_path())
+    except ConfigError as e:
+        print(f"CONFIG ERROR: {e}", file=sys.stderr)
+        return 1
+    if not cfg.veto.enabled:
+        return 0
+
+    try:
+        payload = _json.loads(Path(args.question_file).expanduser().read_text(encoding="utf-8"))
+        question = str(payload["question"])
+        # Blinding: only the question and the options are read. The payload's
+        # recommended_label and reasoning never leave this function.
+        options = [(str(o["label"]), str(o.get("description") or ""))
+                   for o in payload["options"]]
+    except (OSError, ValueError, KeyError, TypeError) as e:
+        print(f"panel: veto-score: bad question file: {e}", file=sys.stderr)
+        return 1
+
+    try:
+        write_signal(out, score(cfg.veto, question, options))
+    except OSError as e:
+        print(f"panel: veto-score: cannot write {out}: {e}", file=sys.stderr)
+        return 1
+    return 0

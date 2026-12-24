@@ -115,7 +115,7 @@ b. **QA Engineer SECOND** (on `agents-workbench`, read-only)
    - Validates in worker's worktree (`cd .worktrees/<feature>`)
    - Runs CI-equivalent checks locally
    - Verifies PE review comment exists
-   - **Sole writer** to `rules/learned-anti-patterns.md` (uses `audit/.anti-patterns.lock`)
+   - **Sole writer** to `skills/anti-patterns/learned.md` (uses `audit/.anti-patterns.lock`)
    - Only agent authorized to run `gh pr ready`
 
 c. **Workers LAST** (each in own worktree)
@@ -125,9 +125,7 @@ c. **Workers LAST** (each in own worktree)
 
 ### 3. Worker Implementation
 
-Workers follow TDD (Red → Green → Refactor). Discipline is skill-driven (the `superpowers:test-driven-development` and `/tdd-protocol` skills plus the constitution's theater-test rules) — no failing test before implementation means the wrong phase, so write a test first. Hooks enforce the surrounding workflow:
-- `enforce-worktree.sh`: blocks writes on agents-workbench
-- `test-quality-lint.sh`: flags theater tests
+Workers follow TDD (Red → Green → Refactor). Discipline is skill-driven (the `superpowers:test-driven-development` and `/tdd-protocol` skills plus the theater-test rules in `rules/testing.md`): no failing test before implementation means the wrong phase, so write a test first. The `test-quality-lint.sh` hook flags theater tests. No hook blocks writes on agents-workbench; workers stay in their own worktrees.
 
 ### 4. Review Cycle
 
@@ -145,7 +143,7 @@ Workers follow TDD (Red → Green → Refactor). Discipline is skill-driven (the
    - Address: real bugs, security → Worker must fix
    - Ignore: false positives → document reason
    - Discuss: needs user input → escalate to Lead
-   - **Panel hook-point (A/B):** when a "Discuss" item is a genuine design fork (architecture, security posture, API shape, irreversible/outward-facing — never trivial reversible choices), the PE/Lead surfaces it as an `AskUserQuestion` with one `(Recommended)` option (reasoning in the descriptions). If you run a recommendation-review panel, handle its verdict: HOLD → Lead proceeds with the recommended option; DISSENT → queue the augmented question for the user; ERROR → re-ask original. Workers never emit panel questions — they escalate to the PE.
+   - **Panel hook-point (A/B):** when a "Discuss" item is a genuine design fork (architecture, security posture, API shape, irreversible/outward-facing; never trivial reversible choices), the PE/Lead surfaces it as an `AskUserQuestion` with one `(Recommended)` option (reasoning in the descriptions). If you run a recommendation-review panel, act on the directive's `action`: `proceed` or `proceed_noted` → Lead proceeds with the recommended option (a noted objection goes in the final summary); `ask_with_review` → queue the augmented question for the user; `ask` → re-ask original. Start the question with `[reversible]` only when undoing is cheap and nothing leaves the machine; any other fork goes to the user. Workers never emit panel questions; they escalate to the PE.
 
 4. **Worker addresses feedback**, pushes fixes
 

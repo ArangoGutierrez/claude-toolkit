@@ -1,6 +1,7 @@
 ---
 name: cmux-sprint-orchestrator
 description: Use when asked to orchestrate a sprint, produce a sprint plan, run a sprint task, coordinate agents in cmux, or drive a multi-agent implementation, and when a goal spans multiple modules, several days, or more work than one agent turn can gate. Also use when worker panes must be dispatched, polled, or torn down inside cmux.
+disable-model-invocation: true
 ---
 
 # cmux Sprint Orchestrator

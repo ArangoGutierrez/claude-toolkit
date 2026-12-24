@@ -32,9 +32,18 @@
       "Bash(pnpm *)",
       "Bash(jq *)",
       "Bash(rg *)",
-      "Read(*)",
+      "Read",
       "WebSearch",
-      "mcp__github__*"
+      "mcp__github__*",
+      "mcp__ccd_turn",
+      "mcp__ccd_session",
+      "mcp__ccd_view",
+      "mcp__ccd_window",
+      "mcp__ccd_sidebar",
+      "mcp__ccd_directory",
+      "mcp__ccd_connectors",
+      "mcp__visualize",
+      "mcp__mcp-registry"
     ],
     "deny": [
       "Read(**/.env)",
@@ -72,7 +81,8 @@
       "Write(**/.aws/*)",
       "Write(**/.kube/config)",
       "Write(**/*token*)",
-      "Write(**/*password*)"
+      "Write(**/*password*)",
+      "Bash(git push * agents-workbench*)"
     ],
     "ask": [
       "Bash(rm *)",
@@ -80,7 +90,72 @@
       "Bash(git rebase *)",
       "Bash(git reset --hard *)",
       "Bash(git push --force *)",
-      "Bash(sudo *)"
+      "Bash(sudo *)",
+      "Bash(git push)",
+      "Bash(git push *)",
+      "Bash(gh pr create *)",
+      "Bash(gh pr merge *)",
+      "Bash(gh pr comment *)",
+      "Bash(gh pr review *)",
+      "Bash(gh pr close *)",
+      "Bash(gh pr reopen *)",
+      "Bash(gh pr edit *)",
+      "Bash(gh pr ready *)",
+      "Bash(gh issue create *)",
+      "Bash(gh issue comment *)",
+      "Bash(gh issue close *)",
+      "Bash(gh issue reopen *)",
+      "Bash(gh issue edit *)",
+      "Bash(gh issue delete *)",
+      "Bash(gh issue transfer *)",
+      "Bash(gh release create *)",
+      "Bash(gh release edit *)",
+      "Bash(gh release delete *)",
+      "Bash(gh release upload *)",
+      "Bash(gh repo create *)",
+      "Bash(gh repo delete *)",
+      "Bash(gh repo edit *)",
+      "Bash(gh repo rename *)",
+      "Bash(gh repo archive *)",
+      "Bash(gh repo fork *)",
+      "Bash(gh gist create *)",
+      "Bash(gh gist edit *)",
+      "Bash(gh gist delete *)",
+      "Bash(gh workflow run *)",
+      "Bash(gh run rerun *)",
+      "Bash(gh run cancel *)",
+      "Bash(gh secret set *)",
+      "Bash(gh secret delete *)",
+      "Bash(gh variable set *)",
+      "Bash(gh variable delete *)",
+      "Bash(gh api -X *)",
+      "Bash(gh api * -X *)",
+      "Bash(gh api --method *)",
+      "Bash(gh api * --method *)",
+      "Bash(gh api -f *)",
+      "Bash(gh api * -f *)",
+      "Bash(gh api -F *)",
+      "Bash(gh api * -F *)",
+      "Bash(gh api --field *)",
+      "Bash(gh api * --field *)",
+      "Bash(gh api --raw-field *)",
+      "Bash(gh api * --raw-field *)",
+      "Bash(gh api --input *)",
+      "Bash(gh api * --input *)",
+      "Bash(glab mr create *)",
+      "Bash(glab mr merge *)",
+      "Bash(glab mr note *)",
+      "Bash(glab mr approve *)",
+      "Bash(glab mr close *)",
+      "Bash(glab mr reopen *)",
+      "Bash(glab mr update *)",
+      "Bash(glab issue create *)",
+      "Bash(glab issue note *)",
+      "Bash(glab issue close *)",
+      "Bash(glab issue reopen *)",
+      "Bash(glab issue update *)",
+      "mcp__ccd_session_mgmt__set_session_permission_mode",
+      "mcp__ccd_pr__set_auto_merge"
     ]
   },
   "model": "opus",
@@ -88,14 +163,6 @@
     "SessionStart": [
       {
         "hooks": [
-          {
-            "type": "command",
-            "command": "$HOME/.claude/hooks/inject-date.sh"
-          },
-          {
-            "type": "command",
-            "command": "$HOME/.claude/hooks/reflection-staleness.sh"
-          },
           {
             "type": "command",
             "command": "$HOME/.claude/hooks/session-goal-init.sh"
@@ -107,61 +174,10 @@
         ]
       }
     ],
-    "PreToolUse": [
-      {
-        "matcher": "Bash",
-        "hooks": [
-          {
-            "type": "command",
-            "command": "$HOME/.claude/hooks/sign-commits.sh",
-            "if": "Bash(git commit *)"
-          },
-          {
-            "type": "command",
-            "command": "$HOME/.claude/hooks/prevent-push-workbench.sh",
-            "if": "Bash(git push *)"
-          }
-        ]
-      },
-      {
-        "matcher": "Write",
-        "hooks": [
-          {
-            "type": "command",
-            "command": "$HOME/.claude/hooks/enforce-worktree.sh"
-          },
-          {
-            "type": "command",
-            "command": "$HOME/.claude/hooks/validate-year.sh"
-          },
-          {
-            "type": "command",
-            "command": "$HOME/.claude/hooks/tdd-guard.sh"
-          }
-        ]
-      },
-      {
-        "matcher": "Edit",
-        "hooks": [
-          {
-            "type": "command",
-            "command": "$HOME/.claude/hooks/enforce-worktree.sh"
-          },
-          {
-            "type": "command",
-            "command": "$HOME/.claude/hooks/tdd-guard.sh"
-          }
-        ]
-      }
-    ],
     "PostToolUse": [
       {
         "matcher": "Write|Edit",
         "hooks": [
-          {
-            "type": "command",
-            "command": "$HOME/.claude/hooks/auto-format.sh"
-          },
           {
             "type": "command",
             "command": "$HOME/.claude/hooks/test-quality-lint.sh"
@@ -174,36 +190,6 @@
           {
             "type": "command",
             "command": "$HOME/.claude/hooks/bash-audit-log.sh"
-          }
-        ]
-      }
-    ],
-    "PreCompact": [
-      {
-        "hooks": [
-          {
-            "type": "command",
-            "command": "$HOME/.claude/hooks/pre-compact-context.sh"
-          }
-        ]
-      }
-    ],
-    "Stop": [
-      {
-        "hooks": [
-          {
-            "type": "command",
-            "command": "$HOME/.claude/hooks/context-watch.sh"
-          }
-        ]
-      }
-    ],
-    "PermissionDenied": [
-      {
-        "hooks": [
-          {
-            "type": "command",
-            "command": "$HOME/.claude/hooks/permission-denied.sh"
           }
         ]
       }
@@ -230,5 +216,11 @@
   "availableModels": [
     "opus",
     "haiku"
-  ]
+  ],
+  "autoMode": {
+    "soft_deny": [
+      "$defaults",
+      "Publishing outside this machine under the user's identity without the user's explicit approval of that specific action in this conversation: git push to any remote; creating, merging, closing, approving, reviewing or commenting on GitHub or GitLab pull requests, merge requests or issues (including ChatOps comments such as /lgtm, /approve, /hold, /retest); gh api, glab api or curl calls that write; sending Slack, Teams or email messages; Jira or Confluence writes; calendar invites or RSVPs; sharing files; pushing images, charts or packages to a registry (docker, skopeo or helm push, npm publish). Approval to do the work is not approval to post it, and a subagent never has that approval."
+    ]
+  }
 }

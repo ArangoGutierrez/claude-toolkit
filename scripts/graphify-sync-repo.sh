@@ -6,6 +6,7 @@ set -uo pipefail
 # Never fatal on one repo. 2026.
 
 REPO="${1:?usage: graphify-sync-repo.sh <repo-path>}"
+SELF_DIR="$(cd "$(dirname "$0")" && pwd)"
 cd "$REPO" 2>/dev/null || { echo "$REPO | ERROR:not-a-dir"; exit 0; }
 MAIN="$(git rev-parse --show-toplevel 2>/dev/null)" || { echo "$REPO | ERROR:not-a-git-repo"; exit 0; }
 cd "$MAIN" || { echo "$REPO | ERROR:cd-failed"; exit 0; }
@@ -62,6 +63,9 @@ if has_upstream; then
 fi
 
 env -u OPENAI_API_KEY -u ANTHROPIC_API_KEY graphify update "$MAIN" >/dev/null 2>&1
+# graphify never deletes its dated snapshots; keep the newest few (stderr, so
+# the status line on stdout stays one line).
+bash "$SELF_DIR/graphify-prune-snapshots.sh" "$MAIN/graphify-out" >&2 || true
 nodes="?"
 if [ -f "$MAIN/graphify-out/graph.json" ] && command -v jq >/dev/null 2>&1; then
   nodes="$(jq '.nodes|length' "$MAIN/graphify-out/graph.json" 2>/dev/null || echo '?')"

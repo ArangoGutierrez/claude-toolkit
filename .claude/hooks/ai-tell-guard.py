@@ -31,6 +31,9 @@ to a minimal ASCII message, never to an allow. A crafted path holding a lone
 surrogate used to raise inside report() and turn a detected block into a silent
 allow.
 
+Time: the guard ends itself after DEADLINE_SECONDS, as an allow, so an input that
+never arrives cannot hold the tool call. A verdict already reached is kept.
+
 Every tell pattern below is written as an escape sequence, so this file stays
 pure ASCII and carries no invisible characters of its own.
 """
@@ -38,6 +41,8 @@ pure ASCII and carries no invisible characters of its own.
 import json
 import os
 import re
+import signal
+import stat
 import sys
 
 # --- Exemptions -------------------------------------------------------------
@@ -152,6 +157,9 @@ MAX_REPORTED = 20
 MAX_TEXT = 80
 MAX_SUBJECT = 200
 
+# Below the hook timeout in settings.json, so the guard ends before it is killed.
+DEADLINE_SECONDS = 5
+
 
 def is_exempt(path):
     """Return True when this path is outside the guard's remit.
@@ -201,6 +209,9 @@ def fenced_line_numbers(lines):
     opening one and never closing it cannot be used to exempt a whole file.
     """
     skip = set()
+    # Fence character -> narrowest width already known to have no closer below.
+    # Without it every unclosed fence rescans the rest of the file.
+    unclosed = {}
     index = 0
     while index < len(lines):
         opener = FENCE_RE.match(lines[index])
@@ -209,6 +220,9 @@ def fenced_line_numbers(lines):
             continue
         marker = opener.group(1)
         char, width = marker[0], len(marker)
+        if width >= unclosed.get(char, width + 1):
+            index += 1
+            continue
         for close in range(index + 1, len(lines)):
             stripped = lines[close].strip()
             if stripped and stripped == char * len(stripped) and len(stripped) >= width:
@@ -216,6 +230,7 @@ def fenced_line_numbers(lines):
                 index = close + 1
                 break
         else:
+            unclosed[char] = width
             index += 1
     return skip
 
@@ -241,8 +256,12 @@ def unchanged_line_numbers(content, path):
     applies, so an exception escaping here would turn a real tell into a silent
     allow. A path holding a lone surrogate does exactly that, raising
     UnicodeEncodeError rather than OSError when the filename is encoded.
+
+    Only a regular file is read: opening a FIFO blocks until something writes to it.
     """
     try:
+        if not stat.S_ISREG(os.stat(path).st_mode):
+            return set()
         with open(path, "rb") as handle:
             raw = handle.read()
     except Exception:
@@ -333,6 +352,7 @@ def block(subject, tells):
     while reporting. Any failure degrades to a minimal ASCII message, and a
     failure to emit even that is still a block.
     """
+    signal.alarm(0)  # the deadline allows; it must not overtake a verdict
     try:
         report(subject, tells)
     except Exception:
@@ -343,9 +363,17 @@ def block(subject, tells):
     return 2
 
 
+def _give_up(_signum, _frame):
+    """Deadline reached before a verdict: allow, without waiting for anything."""
+    os._exit(0)
+
+
 def main():
     if os.environ.get("AI_TELL_GUARD") == "off":
         return 0
+
+    signal.signal(signal.SIGALRM, _give_up)
+    signal.alarm(DEADLINE_SECONDS)
 
     # Decode explicitly rather than trusting sys.stdin: under an ascii locale
     # sys.stdin.read() turns the tell bytes into surrogates and every detector

@@ -4,7 +4,7 @@
 # never runs as a real eval.
 #
 # A guard that stays green when its regression returns is theater
-# (rules/constitution.md). This harness feeds the eval fixtures that CONTAIN the
+# (rules/testing.md). This harness feeds the eval fixtures that CONTAIN the
 # regression, in BOTH directions it claims to catch (a used phase nobody
 # declared, and a declared phase nobody uses), and demands a red verdict.
 #

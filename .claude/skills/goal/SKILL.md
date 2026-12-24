@@ -1,6 +1,6 @@
 ---
 name: goal
-description: Capture or amend the session goal. The goal file at ~/.claude/audit/session-goals/<uuid>.md records the active goal and acceptance criteria for the session. Triggered by /goal, or by user phrases like "set session goal", "amend goal".
+description: Capture or amend the session goal file that the /done Stop hook checks.
 user-invocable: true
 ---
 
@@ -28,7 +28,8 @@ The skill runs `~/.claude/skills/goal/goal.sh` with the provided text. Behavior:
 1. Resolves the session UUID via `~/.claude/sessions/$$.json`.
 2. If the goal file does not exist, writes a `## Initial <ts>` stanza.
 3. If it exists, appends a `## Amendment <ts>` stanza.
-4. Warns to stderr if the input lacks a `Goal:` line or an `Acceptance:` section (writes anyway — soft rollout).
+4. Refuses a first stanza with no `Goal: ` line (exit 2, nothing written). An amendment
+   without one, or any input without an `Acceptance:` section, only warns and is written.
 
 ## Format
 

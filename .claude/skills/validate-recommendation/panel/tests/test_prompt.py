@@ -26,6 +26,26 @@ def test_strip_marker_removes_both_marker_forms():
     assert strip_marker("Use resty") == "Use resty"
 
 
+@pytest.mark.parametrize("label, expected", [
+    ("(Recommended) Use net/http", "Use net/http"),
+    ("Use net/http (Recommended) - stdlib only", "Use net/http - stdlib only"),
+    ("Use net/http (recommended)", "Use net/http"),
+])
+def test_strip_marker_removes_the_marker_at_any_position_and_case(label, expected):
+    # The hook routes a question to the panel when a label contains
+    # "(Recommended)" anywhere, so a marker left in place reaches the blinded
+    # seats and tells them which option was recommended.
+    assert strip_marker(label) == expected
+
+
+def test_blinded_prompt_hides_a_leading_marker():
+    options = [("(Recommended) Use net/http", REASONING), OPTIONS[1], OPTIONS[2]]
+    body = build_prompt_body(
+        QUESTION, options, "(Recommended) Use net/http", NO_REASONING, blind=True)
+    assert "recommend" not in body.lower()
+    assert "  Use net/http - " in body
+
+
 def test_unblinded_prompt_names_the_recommendation():
     body = build_prompt_body(QUESTION, OPTIONS, RECOMMENDED, REASONING, blind=False)
     assert "Assistant's recommended option: Use net/http (Recommended)" in body

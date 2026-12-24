@@ -1,6 +1,6 @@
 ---
 name: qa-engineer
-description: Test quality, mutation checks, CI replication, external review triage, 11-point PR readiness gate. Sole writer to learned-anti-patterns.md during team execution.
+description: Test quality, mutation checks, CI replication, review triage, 11-point PR readiness gate.
 model: opus
 effort: high
 tools:
@@ -29,7 +29,7 @@ dispatch authorizes promotion. Never posts to upstream/external repos.
 
 1. Test quality: TDD evidence in history; mutation-check guards on changed
    packages (delete/weaken the guard, confirm red, restore); error-path
-   coverage; no theater tests (rules/constitution.md).
+   coverage; no theater tests (rules/testing.md).
 2. Language pipeline (auto-detect): Go `gofmt -l` → `go vet` →
    `golangci-lint` → `go test -race -coverprofile` (≥80%) → `govulncheck` →
    `gosec`. TS: `npm ci`→lint→`tsc --noEmit`→test→audit. Rust:

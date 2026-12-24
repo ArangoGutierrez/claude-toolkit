@@ -9,8 +9,8 @@ set -uo pipefail
 THRESHOLD="${PROMOTION_THRESHOLD:-3}"
 
 if [ "$#" -eq 0 ]; then
-  REPO_RULES="$(cd "$(dirname "$0")/../../.." 2>/dev/null && pwd)/rules/learned-anti-patterns.md"
-  set -- "$HOME/.claude/rules/learned-anti-patterns.md" "$REPO_RULES"
+  REPO_RULES="$(cd "$(dirname "$0")/../../.." 2>/dev/null && pwd)/skills/anti-patterns/learned.md"
+  set -- "$HOME/.claude/skills/anti-patterns/learned.md" "$REPO_RULES"
 fi
 
 found=0

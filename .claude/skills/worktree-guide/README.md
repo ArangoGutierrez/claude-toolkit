@@ -2,16 +2,15 @@
 
 `/worktree-guide` loads the `agents-workbench` branch model into context:
 which branch is read-only coordination space, the exact command to cut a
-properly-based worktree for implementation, and the enforcement hooks that
-keep the two apart. It's a reference skill — invoking it surfaces the
-protocol, it doesn't touch git state on its own.
+properly-based worktree for implementation, and the rules that keep the two
+apart. It's a reference skill: invoking it surfaces the protocol, it doesn't
+touch git state on its own.
 
 ## When to use it
 
 - Starting implementation work and need the exact command to create a
   worktree branched from the correct remote ref, not a stale local branch.
-- Unsure which files are safe to edit directly on `agents-workbench` without
-  tripping the write-blocking hook.
+- Unsure which files are safe to edit directly on `agents-workbench`.
 - Working from a fork and need the upstream-vs-origin remote detection logic.
 - Cleaning up a worktree after its PR merges.
 - **Not for:** orchestrating a multi-agent team end to end — that's
@@ -35,14 +34,13 @@ protocol, it doesn't touch git state on its own.
 
 ## Notes
 
-- `enforce-worktree.sh` blocks writes to source code on `agents-workbench`,
-  allowing only coordination files: `AGENTS.md`, `.agents/*`, `.worktrees/*`,
-  `docs/plans/*`, `docs/audits/*`, `docs/design-languages/*`, `CLAUDE.md`,
-  `.claudeignore`, `.gitignore`, and the Cursor equivalents (`.cursor/rules/*`,
-  `.cursor/AGENTS.md`, `.cursorrules`) — the hook's `case` block is the
-  authoritative list. A blocked write there is expected behavior — move the
-  work into a worktree instead.
-- `prevent-push-workbench.sh` blocks pushing `agents-workbench` to any
-  remote; it's meant to stay a local-only coordination branch.
+- No hook enforces the branch rules; follow them by hand. Write source code
+  only in a worktree. On `agents-workbench`, edit only coordination files:
+  `AGENTS.md`, `.agents/*`, `.worktrees/*`, `docs/plans/*`, `docs/audits/*`,
+  `docs/design-languages/*`, `CLAUDE.md`, `.claudeignore`, `.gitignore`, and
+  the Cursor equivalents (`.cursor/rules/*`, `.cursor/AGENTS.md`,
+  `.cursorrules`).
+- Never push `agents-workbench` to any remote; it stays a local-only
+  coordination branch.
 - Related: [`team-plan`](../team-plan/), [`team-execute`](../team-execute/).
   Index: [`docs/skills-and-commands.md`](../../../docs/skills-and-commands.md).

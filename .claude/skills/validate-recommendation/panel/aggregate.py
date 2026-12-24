@@ -20,6 +20,8 @@ from panel.severity import decide, ParsedVerdict
 from panel.verdict import parse_verdict_file
 from panel.trace import log_verdict
 from panel.telemetry import append_decision
+from panel.veto import SIGNAL_FILENAME, apply_veto, question_digest_from_payload, read_signal
+from panel.stakes import Stakes, action as stakes_action, classify
 
 
 def aggregate(
@@ -27,6 +29,9 @@ def aggregate(
     verdicts_dir: str,
     recommended_label: str,
     question_id: str | None = None,
+    veto_signal: str | None = None,
+    question_file: str | None = None,
+    action_override: str | None = None,
 ) -> str:
     """Build the JSON directive from per-panelist verdict files.
 
@@ -40,11 +45,17 @@ def aggregate(
     `question_id` is an optional canonical identifier threaded into the
     decisions.jsonl telemetry row so a future user_pick/label event can
     join to it; it is null when the caller does not supply one.
+
+    `veto_signal` is this question's signal file (default:
+    <verdicts_dir>/veto.signal); it is deleted after it is read. When
+    `question_file` (the build-prompt payload) is given, a signal scored
+    for a different question is ignored as stale.
     """
     cfg = load_config(config_path)
     enabled = [p for p in cfg.panelists if p.enabled]
 
     verdicts_path = Path(verdicts_dir).expanduser()
+    labels = _option_labels(question_file)
     parsed: list[ParsedVerdict] = []
     for p in enabled:
         f = verdicts_path / f"{p.id}.verdict"
@@ -58,7 +69,7 @@ def aggregate(
             continue
         v = parse_verdict_file(f)
         if p.blind:
-            verdict, rationale, alternative = _map_blinded_choice(v, recommended_label)
+            verdict, rationale, alternative = _map_blinded_choice(v, recommended_label, labels)
         else:
             verdict, rationale, alternative = v.verdict, v.rationale, v.alternative
         parsed.append(ParsedVerdict(
@@ -69,14 +80,69 @@ def aggregate(
         ))
 
     directive = decide(cfg, parsed, cycle=None)
-    log_verdict(directive.verdict, _trace_line(directive))
-    _record_decision(cfg, directive, recommended_label, question_id)
+    # The veto runs after the vote and can only turn a HOLD into a
+    # SOFT-DISSENT (enforce mode). Its signal is read only when enabled, so a
+    # leftover file never acts on an operator who has not opted in.
+    signal, expected = None, None
+    if cfg.veto.enabled:
+        signal_path = (Path(veto_signal).expanduser() if veto_signal
+                       else verdicts_path / SIGNAL_FILENAME)
+        signal = read_signal(signal_path)
+        _consume(signal_path)
+        if question_file:
+            expected = _expected_digest(question_file)
+    directive, veto_record = apply_veto(
+        directive, signal, recommended_label, cfg.veto, expected_digest=expected,
+    )
+    stakes = _question_stakes(question_file)
+    act = action_override or stakes_action(
+        directive.verdict, stakes.level, os.environ.get("CLAUDE_PANEL", "on"))
+    # action and stakes go first: log_verdict keeps only 160 characters.
+    log_verdict(directive.verdict,
+                f"action={act} stakes={stakes.level} {_trace_line(directive, veto_record)}")
+    _record_decision(cfg, directive, recommended_label, question_id, veto_record,
+                     stakes=stakes, act=act)
 
     payload = _to_serializable_dict(directive)
+    payload.update(stakes=stakes.level, stakes_reason=stakes.reason, action=act)
     return json.dumps(payload, ensure_ascii=False, separators=(",", ":"))
 
 
-def _map_blinded_choice(v, recommended_label: str):
+def _option_labels(question_file: str | None) -> list[str]:
+    """Marker-stripped option labels of the question, or [] if unreadable."""
+    if not question_file:
+        return []
+    try:
+        payload = json.loads(Path(question_file).expanduser().read_text(encoding="utf-8"))
+        return [strip_marker(str(o["label"])) for o in payload["options"]]
+    except Exception:  # noqa: BLE001 - fall back to exact-match mapping
+        return []
+
+
+_LABEL_TAIL_STARTS = (" ", "-", ":", "(", ",", ".", chr(8212), chr(8211))
+
+
+def _resolve_choice(choice: str, labels: list[str]) -> str | None:
+    """Map a CHOICE onto one option label.
+
+    Models often copy the label and then its description ('<label> - <desc>'),
+    so a choice that starts with a label followed by a separator resolves to
+    that label; the longest such label wins. Without labels the choice is
+    taken as is. None means it names no option.
+    """
+    if not labels:
+        return choice
+    folded = choice.casefold()
+    for label in labels:
+        if folded == label.casefold():
+            return label
+    prefixed = [label for label in labels
+                if folded.startswith(label.casefold())
+                and choice[len(label):len(label) + 1] in _LABEL_TAIL_STARTS]
+    return max(prefixed, key=len) if prefixed else None
+
+
+def _map_blinded_choice(v, recommended_label: str, labels: list[str] | None = None):
     """Translate a blinded panelist's CHOICE into the frozen verdict contract.
 
     A blinded panelist never saw which option was recommended, so it answers
@@ -88,12 +154,20 @@ def _map_blinded_choice(v, recommended_label: str):
     choice = strip_marker((v.choice or "").strip())
     if not choice:
         return "ERROR", (v.rationale or "blinded panelist emitted no CHOICE"), "n/a"
+    resolved = _resolve_choice(choice, labels or [])
+    if resolved is None:
+        return "ERROR", f"blinded panelist chose no listed option: {choice[:80]}", "n/a"
+    choice = resolved
     if choice.casefold() == strip_marker(recommended_label).casefold():
         return "HOLD", v.rationale, "n/a"
     return "OVERTURN", v.rationale, choice
 
 
-def _record_decision(cfg, directive, recommended_label: str, question_id: str | None) -> None:
+def _record_decision(
+    cfg, directive, recommended_label: str, question_id: str | None,
+    veto_record: dict | None = None, stakes: Stakes | None = None,
+    act: str | None = None,
+) -> None:
     """Append one decision row to decisions.jsonl. Best-effort.
 
     Wrapped so ANY failure (serialization, an unexpected directive shape,
@@ -114,6 +188,12 @@ def _record_decision(cfg, directive, recommended_label: str, question_id: str | 
                 for p in directive.panelists
             ],
         }
+        if veto_record is not None:
+            record["veto"] = veto_record
+        if stakes is not None:
+            record["stakes"] = stakes.level
+            record["stakes_reason"] = stakes.reason
+            record["action"] = act
         append_decision(record, cfg.telemetry.jsonl)
     except Exception as exc:  # noqa: BLE001 — telemetry is best-effort; never break the directive
         print(f"panel: telemetry write skipped ({exc})", file=sys.stderr)
@@ -130,9 +210,48 @@ def _to_serializable_dict(directive) -> dict:
     return raw
 
 
-def _trace_line(directive) -> str:
+def _trace_line(directive, veto_record: dict | None = None) -> str:
     """Format the trace log message for this aggregate call."""
     parts = []
     for p in directive.panelists:
         parts.append(f"{p.id}={p.verdict}")
+    if veto_record is not None:
+        status = veto_record.get("status", "unknown")
+        if status == "error":
+            status = f"error:{veto_record.get('error_code', 'unknown')}"
+        elif veto_record.get("applied"):
+            status += "/applied"
+        elif veto_record.get("would_veto"):
+            status += "/would"
+        parts.append(f"veto={status}")
     return " ".join(parts) if parts else "no-panelists"
+
+
+def _consume(path: Path) -> None:
+    """Delete a signal once read, so no later question can pick it up."""
+    try:
+        path.unlink()
+    except OSError:
+        pass
+
+
+def _expected_digest(question_file: str) -> str:
+    """Digest of the question being aggregated. If the payload cannot be
+    read, return a value no signal can match: unverifiable means stale."""
+    try:
+        payload = json.loads(Path(question_file).expanduser().read_text(encoding="utf-8"))
+        return question_digest_from_payload(payload)
+    except Exception:  # noqa: BLE001 - the veto is advisory; never break aggregate
+        return "unverifiable"
+
+
+def _question_stakes(question_file: str | None) -> Stakes:
+    """Stakes of the question being aggregated. Anything unreadable is high:
+    the policy must fail toward asking the user, never toward proceeding."""
+    if not question_file:
+        return Stakes("high", "no_question")
+    try:
+        payload = json.loads(Path(question_file).expanduser().read_text(encoding="utf-8"))
+        return classify(payload)
+    except Exception:  # noqa: BLE001 - fail toward asking the user
+        return Stakes("high", "no_question")

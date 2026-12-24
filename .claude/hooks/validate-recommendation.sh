@@ -3,6 +3,9 @@
 # Detects "(Recommended)" marker in option labels; if present and not already
 # panel-flagged, writes tool_input to a session state file and blocks with
 # stderr feedback instructing Claude to invoke the validate-recommendation skill.
+# While the user is at the Mac (input idle under CLAUDE_PANEL_AWAY_AFTER
+# seconds, default 600) a marked question goes straight to them instead, and
+# the panel runs detached in the background as advice.
 #
 # Exit 0 = approve (let tool proceed). Exit 2 = block (stderr is feedback).
 # Fails open: any error in this script results in exit 0 + stderr log.
@@ -43,10 +46,6 @@ RECOMMENDED_LABEL=$(echo "$INPUT" \
              | select(contains("(Recommended)"))' 2>/dev/null \
     | head -n 1)
 
-if [ -z "$RECOMMENDED_LABEL" ]; then
-    exit 0
-fi
-
 # Fall back to $PPID (the spawning Claude Code process's PID) so each
 # concurrent CC session gets a unique state-file path. The literal
 # "unknown" sentinel makes the path shared, which causes session A's
@@ -63,6 +62,139 @@ CREATED=$(date -u +"%Y-%m-%dT%H:%M:%SZ")
 # Trace log (default-on telemetry). Override path via $CLAUDE_PANEL_TRACE_LOG.
 TRACE_LOG="${CLAUDE_PANEL_TRACE_LOG:-$HOME/.claude/debug/panel-trace.log}"
 mkdir -p "$(dirname "$TRACE_LOG")" 2>/dev/null
+
+# Presence: the panel stands in for the user while they are away, so while
+# they are using the Mac a marked question goes straight to them. The signal
+# is the Mac's input idle time, IOHIDSystem's HIDIdleTime in nanoseconds: any
+# keyboard or mouse input, in any app or session, resets it. Idle under
+# CLAUDE_PANEL_AWAY_AFTER seconds (default 600) is present. Without ioreg
+# (Linux) the idle time comes from tmux or the ssh tty, below. When it cannot
+# be read (missing, garbled or out-of-range output) the decision is "unknown"
+# and the panel runs, as it did before this check existed; an unreadable
+# value must never become 0 s, which would read as present and skip the
+# panel silently.
+# Every AskUserQuestion logs one presence line, marked or not, so the
+# threshold can be tuned against answer times in the transcripts.
+AWAY_AFTER="${CLAUDE_PANEL_AWAY_AFTER:-600}"
+if ! [[ "$AWAY_AFTER" =~ ^[0-9]+$ ]]; then
+    AWAY_AFTER=600
+fi
+HID_IDLE=""
+if command -v ioreg >/dev/null 2>&1; then
+    HID_NS=$(ioreg -c IOHIDSystem 2>/dev/null | awk '/"HIDIdleTime"/ {print $NF; exit}')
+    # At most 18 digits (about 31 years): bash arithmetic wraps above 2^63,
+    # and UINT64_MAX would divide to 0 s.
+    if [[ "$HID_NS" =~ ^[0-9]{1,18}$ ]]; then
+        HID_IDLE=$((HID_NS / 1000000000))
+    fi
+else
+    # Linux (no ioreg): the last input time, in epoch seconds, of
+    # the terminal this session runs in. Inside tmux it is the most recent
+    # client_activity among the attached clients of this session; once
+    # tmux answers, its result stands, since an inherited $SSH_TTY may name
+    # a tty that is no longer the user's. Outside tmux it is the access
+    # time of $SSH_TTY, which input updates (what `w` reports as idle).
+    # Every line must parse, and a time in the future is out of range:
+    # either leaves HID_IDLE empty, which is unknown.
+    ACTIVE_AT=""
+    SESSION_RE='^[$][0-9]+$'
+    if [ -n "${TMUX:-}" ] \
+        && TMUX_SESSION=$(tmux display-message -p '#{session_id}' 2>/dev/null) \
+        && [[ "$TMUX_SESSION" =~ $SESSION_RE ]]; then
+        CLIENTS=$(tmux list-clients -t "$TMUX_SESSION" -F '#{client_activity}' 2>/dev/null)
+        while IFS= read -r CLIENT_AT; do
+            if ! [[ "$CLIENT_AT" =~ ^[0-9]{1,18}$ ]]; then
+                ACTIVE_AT=""
+                break
+            fi
+            if [ -z "$ACTIVE_AT" ] || [ "$CLIENT_AT" -gt "$ACTIVE_AT" ]; then
+                ACTIVE_AT=$CLIENT_AT
+            fi
+        done <<< "$CLIENTS"
+    elif [ -n "${SSH_TTY:-}" ]; then
+        # GNU stat reads atime with -c %X; BSD stat with -f %a. The BSD
+        # form does not work on GNU: there -f is --file-system and %a is
+        # taken as a file name, so it exits 1 and prints a filesystem report
+        # that never parses, leaving every tty read as unknown.
+        if stat --version >/dev/null 2>&1; then
+            ACTIVE_AT=$(stat -c %X -- "$SSH_TTY" 2>/dev/null)
+        else
+            ACTIVE_AT=$(stat -f %a -- "$SSH_TTY" 2>/dev/null)
+        fi
+    fi
+    NOW_S=$(date +%s)
+    if [[ "$ACTIVE_AT" =~ ^[0-9]{1,18}$ ]] && [[ "$NOW_S" =~ ^[0-9]{1,18}$ ]] \
+        && [ "$NOW_S" -ge "$ACTIVE_AT" ]; then
+        HID_IDLE=$((NOW_S - ACTIVE_AT))
+    fi
+fi
+
+if [ -z "$RECOMMENDED_LABEL" ]; then
+    MARKED=0
+    DECISION="-"
+elif [ -z "$HID_IDLE" ]; then
+    MARKED=1
+    DECISION=unknown
+elif [ "$HID_IDLE" -lt "$AWAY_AFTER" ]; then
+    MARKED=1
+    DECISION=present
+    # Advise mode is logged apart so the census can tell the modes apart;
+    # it behaves like present (background advice, no block).
+    if [ "${CLAUDE_PANEL:-on}" = "advise" ]; then
+        DECISION=advise
+    fi
+else
+    MARKED=1
+    DECISION=away
+fi
+
+UUID=$(echo "$INPUT" | jq -r '.session_id // "-"' 2>/dev/null)
+echo "[$CREATED] event=presence session=$SID uuid=${UUID:--} hid_idle=${HID_IDLE:-na} marked=$MARKED decision=$DECISION" \
+    >> "$TRACE_LOG" 2>/dev/null || true
+
+if [ -z "$RECOMMENDED_LABEL" ]; then
+    exit 0
+fi
+
+# Present (and advise mode): the question goes straight to the user and the
+# panel runs in the background as advice. `panel advise` is started fully
+# detached, stdio closed, so the hook returns at once; it writes
+# $ADVICE_DIR/$SID.json, which panel-advice-surface.sh (PostToolUse) hands to
+# the session after the answer. This session's leftover state file goes too, or the re-entry guard
+# below would read the next away question, inside its 600 s window, as a
+# same-flight re-issue. CLAUDE_PANEL_ADVISE_CMD replaces the advisor (tests).
+if [ "$DECISION" = "present" ] || [ "$DECISION" = "advise" ]; then
+    rm -f "$STATE_FILE"
+    ADVICE_DIR="${CLAUDE_PANEL_ADVICE_DIR:-$HOME/.claude/panel/advice}"
+    SKILL_DIR="$HOME/.claude/skills/validate-recommendation"
+    ADVISE_LOG="$(dirname "$TRACE_LOG")/panel-advise.log"
+    (
+        umask 077
+        mkdir -p "$ADVICE_DIR" || exit 0
+        INPUT_FILE="$ADVICE_DIR/$SID.input.json"
+        echo "$INPUT" > "$INPUT_FILE" || exit 0
+        rm -f "$ADVICE_DIR/$SID.json"
+        : > "$ADVICE_DIR/$SID.pending"
+        if [ -n "${CLAUDE_PANEL_ADVISE_CMD:-}" ]; then
+            set -- "$CLAUDE_PANEL_ADVISE_CMD"
+        else
+            set -- env PYTHONPATH="$HOME/.claude" "${CLAUDE_PANEL_PYTHON:-python3.12}" -m panel advise
+        fi
+        cd "$SKILL_DIR" 2>/dev/null || cd /
+        # Ignore SIGHUP the way nohup does, without nohup: macOS nohup exits
+        # 127 ("can't detach from console") where there is no console
+        # session, as inside the Bash sandbox, and the advisor never starts.
+        # Output is already redirected, so this is all nohup adds.
+        ( trap '' HUP
+          exec "$@" --config "$HOME/.claude/panel/config.yml" \
+            --hook-input "$INPUT_FILE" \
+            --workdir "$HOME/.claude/panel/work/advice-$SID" \
+            --output "$ADVICE_DIR/$SID.json"
+        ) </dev/null >>"$ADVISE_LOG" 2>&1 &
+    ) </dev/null >/dev/null 2>&1
+    echo "[$CREATED] event=advise_started session=$SID" >> "$TRACE_LOG" 2>/dev/null || true
+    exit 0
+fi
 
 # Re-entry guard: if a state file already exists for this session, decide
 # based on its AGE whether this is a same-flight re-issue or a genuinely
@@ -158,7 +290,7 @@ Invoke the validate-recommendation skill before asking the user. State file:
 The skill will:
   1. Dispatch enabled panelists in parallel (panel dispatch for nat-* backends; Agent tool for claude-subagent backends)
   2. Aggregate verdicts via panel aggregate (JSON directive to stdout)
-  3. Emit PANEL_VERDICT: HOLD (auto-proceed) or DISSENT (re-ask augmented) or ERROR (re-ask original)
+  3. Act on the directive's action: proceed, proceed_noted, ask_with_review or ask
 
 Skill location: .claude/skills/validate-recommendation/SKILL.md
 EOF

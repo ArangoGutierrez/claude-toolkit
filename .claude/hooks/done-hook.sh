@@ -1,7 +1,7 @@
 #!/bin/bash
 # done-hook.sh — Surface evidence against the captured session goal.
-# Hook: Stop  (peer with context-watch.sh)
-# Exit 0 always — coordinates with context-watch.sh, never blocks.
+# Hook: Stop  (peer of budget-governor.sh)
+# Exit 0 always; never blocks.
 # Spec: docs/superpowers/specs/2026-05-18-done-hook-design.md §Component 3
 set -o pipefail
 
@@ -193,7 +193,9 @@ if [ -f "$OUTCOMES_LOG" ]; then
 fi
 
 # State-change-hash debounce: hash of (goal-mtime, sorted evidence raws).
-GOAL_MTIME=$(stat -f %m "$GOAL_FILE" 2>/dev/null || stat -c %Y "$GOAL_FILE" 2>/dev/null || echo 0)
+# Linux form first: there `stat -f` prints a file system report with the free
+# space in it, so the hash changed at every stop and the report repeated.
+GOAL_MTIME=$(stat -c %Y "$GOAL_FILE" 2>/dev/null || stat -f %m "$GOAL_FILE" 2>/dev/null || echo 0)
 STATE_HASH=$(printf '%s|%s' "$GOAL_MTIME" "$EVIDENCE_RECORDS" | shasum | cut -c1-12)
 
 # Compare to last entry's state_hash for this session

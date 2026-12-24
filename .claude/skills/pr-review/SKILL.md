@@ -1,6 +1,6 @@
 ---
 name: pr-review
-description: Review a pull request and post the findings as one GitHub review, approving it when nothing blocks, in a friendly, technical tone with no emojis, no AI lingo, no severity tags and no narration of the review itself. Triggered by /pr-review [<pr-number-or-url>], "review this PR and post comments".
+description: Review a PR and draft one GitHub review in a friendly technical tone; posts only after explicit approval. /pr-review <pr>.
 user-invocable: true
 allowed-tools: Bash Read Grep Glob Agent
 ---
@@ -94,6 +94,32 @@ Also capture whether the PR author is you. GitHub rejects both APPROVE and
 REQUEST_CHANGES on your own pull request, so when it is your PR, pass
 `--force-comment` in step 8 and note in the final summary that the review posted
 as a comment for that reason rather than because something blocked.
+
+Fetch your own unresolved review threads on the PR (run unsandboxed: `gh` fails TLS
+under the sandbox). An APPROVE over a thread you opened and the author never
+answered silently withdraws your own objection, and the findings cannot catch it:
+the fan-out re-finds the defect, the scorers discount it as a repeat of your own
+comment, and nothing must-fix survives. The builder refuses that APPROVE when this
+file lists a thread, and fails closed when the file is missing, empty or not an
+array, so the `rm -f` and the `&&` chain below are what keep a failed fetch from
+reading as "no open threads":
+
+```bash
+rm -f "/tmp/pr-review-<number>-open-threads.json"
+viewer="$(gh api user -q .login)" && [ -n "$viewer" ] && \
+gh api graphql -F owner=<owner> -F repo=<repo> -F number=<number> \
+  -f query='query($owner:String!,$repo:String!,$number:Int!){repository(owner:$owner,name:$repo){pullRequest(number:$number){reviewThreads(first:100){nodes{isResolved path line comments(first:1){nodes{author{login} url}}}}}}}' \
+  --jq "[.data.repository.pullRequest.reviewThreads.nodes[] | select(.isResolved == false and .comments.nodes[0].author.login == \"$viewer\") | {path, line, url: .comments.nodes[0].url}]" \
+  > "/tmp/pr-review-<number>-open-threads.json"
+```
+
+Each entry is `{path, line, url}`; `line` is null on an outdated thread. A
+non-empty list is not a reason to skip the review: read each thread against the
+tree, then carry a still-valid one into step 8 as a finding (a `must-fix` one
+derives COMMENT on its own), or build with `--request-changes`. Resolving a thread on GitHub is an
+outward write like any other and needs the user's approval. `--ack-open-threads`
+approves anyway and is only for a thread you have checked no longer applies; say
+so in the final summary.
 
 ### 3. Gather CLAUDE.md paths (Haiku agent)
 
@@ -217,7 +243,7 @@ The workflow runs five phases: Review (the fan-out), Score (confidence per revie
 Merge (cluster findings that one edit would fix), Verify (one refuter per finding bound
 for an inline comment) and Summarize (write the review body prose).
 
-Read back `{findings, thanks, summary_lead, degradedReviewers, counts}`:
+Read back `{findings, thanks, summary_lead, degradedReviewers, counts, subThreshold}`:
 
 - `findings` — the findings that survived scoring AND refutation (confidence ≥ 80, already
   ranked must-fix → should-fix → consider). Each carries `file`, `line` (NEW-file /
@@ -232,6 +258,16 @@ Read back `{findings, thanks, summary_lead, degradedReviewers, counts}`:
 - `counts` — `{raw, survived, refuted, posting}`, for the final summary. Report `refuted`:
   a finding killed by its refuter is the pipeline working, and hiding it makes the review
   look thinner than the work behind it.
+- `subThreshold`: findings scored 50 to 79, sorted by score descending, each with
+  `file`, `line`, `description`, `severity`, `score`, `reviewer` and `reason`. Present on
+  both return paths, empty when there are none. The workflow never posts these and they
+  have not been through the refuter. **On a result that would APPROVE** (nothing
+  `must-fix` in `findings`), read every entry, verify it against the tree at
+  `headRefOid` yourself, and add each one that holds up to `findings` with its
+  `severity`. Most posted substance has come from this band: scorers mark down a real
+  defect as a repeat of a comment that is already on the PR, which is exactly the case
+  an approval must not paper over. Drop an entry you cannot confirm; never post one
+  unverified.
 - `reconcile`: present only when AI-reviewer comments were ingested AND the workflow
   that ran carries the Reconcile phase:
   `{corroborated, contradicted, contradictionsDropped, novel, novelKept}`. Report
@@ -407,9 +443,14 @@ python3 ~/.claude/skills/pr-review/scripts/build_review_payload.py \
   --findings "/tmp/pr-review-<number>-findings.json" \
   --commit "<headRefOid>" \
   --replies-out "/tmp/pr-review-<number>-replies.json" \
+  --open-threads "/tmp/pr-review-<number>-open-threads.json" \
   > "/tmp/pr-review-<number>-payload.json"
 ```
 
+- `--open-threads` is passed on every builder invocation, steps 8 and 9 alike. It
+  refuses a derived APPROVE while the step-2 file lists a thread you opened that is
+  still unresolved, and fails closed on a missing or malformed file. Omitting the
+  flag disables the check, which is how an approval lands over your own block.
 - `line` is the NEW-file (RIGHT-side) line number.
 - `severity` is `must-fix`, `should-fix`, or `consider` — copy it from the step-5 finding,
   do not re-judge it. `must-fix` and `should-fix` get an inline comment plus a summary
@@ -480,16 +521,24 @@ python3 ~/.claude/skills/pr-review/scripts/build_review_payload.py \
 
 ```bash
 rm -f "/tmp/pr-review-<number>-review-rc" "/tmp/pr-review-<number>-review-result.json" \
-      "/tmp/pr-review-<number>-payload.json" "/tmp/pr-review-<number>-replies.json"
+      "/tmp/pr-review-<number>-payload.json" "/tmp/pr-review-<number>-replies.json" \
+      "/tmp/pr-review-<number>-open-threads.json"
+viewer="$(gh api user -q .login)" && [ -n "$viewer" ] && \
+gh api graphql -F owner=<owner> -F repo=<repo> -F number=<number> \
+  -f query='query($owner:String!,$repo:String!,$number:Int!){repository(owner:$owner,name:$repo){pullRequest(number:$number){reviewThreads(first:100){nodes{isResolved path line comments(first:1){nodes{author{login} url}}}}}}}' \
+  --jq "[.data.repository.pullRequest.reviewThreads.nodes[] | select(.isResolved == false and .comments.nodes[0].author.login == \"$viewer\") | {path, line, url: .comments.nodes[0].url}]" \
+  > "/tmp/pr-review-<number>-open-threads.json"
 python3 ~/.claude/skills/pr-review/scripts/build_review_payload.py \
   --diff "/tmp/pr-review-<number>-<headRefOid>.diff" --findings "/tmp/pr-review-<number>-findings.json" \
   --commit "<headRefOid>" \
   --replies-out "/tmp/pr-review-<number>-replies.json" \
+  --open-threads "/tmp/pr-review-<number>-open-threads.json" \
   > "/tmp/pr-review-<number>-payload.json"
 python3 ~/.claude/skills/pr-review/scripts/build_review_payload.py \
   --diff "/tmp/pr-review-<number>-<headRefOid>.diff" --findings "/tmp/pr-review-<number>-findings.json" \
   --commit "<headRefOid>" --pr-number <number> \
-  --replies-out "/tmp/pr-review-<number>-replies.json" --render
+  --replies-out "/tmp/pr-review-<number>-replies.json" \
+  --open-threads "/tmp/pr-review-<number>-open-threads.json" --render
 ```
 
 **The `rm -f` is the first thing step 9 does, and it is not optional.** The rule
@@ -497,7 +546,7 @@ is purge-before-read, not purge-on-failure: the list must name every fixed-path
 artifact a later part of this step consumes, because each of those names is
 PR-scoped and stable, so a second review of the same PR reads whatever the first
 one left. Purging only on a selected failure path leaves every other abort
-holding a stale file. The four names today, and what each one would do stale:
+holding a stale file. The five names today, and what each one would do stale:
 
 - `-review-rc` permits the replies to run. An earlier run's `0` sitting there
   reads as this run's successful POST.
@@ -511,6 +560,9 @@ holding a stale file. The four names today, and what each one would do stale:
   render and the POST describe the same review.
 - `-replies.json` was purged only by the builder, and only when `--replies-out`
   was passed, so omitting the flag left an earlier run's replies to be posted.
+- `-open-threads.json` is what the builder's APPROVE refusal reads. A stale one
+  from an earlier review of this PR lists threads as they stood then, so it is
+  purged and refetched here, after the rm, rather than reused from step 2.
 
 `-ai-comments.json` is deliberately NOT in this list. Step 5 is its only reader
 and it runs before step 9, so removing it here could not prevent any read of it.

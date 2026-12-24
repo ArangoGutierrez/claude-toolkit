@@ -62,8 +62,15 @@ normalize_origin() {
 
 ORIGIN=$(normalize_origin "$(git config --get remote.origin.url 2>/dev/null || true)")
 
-# Format check — warn but write
-if ! echo "$INPUT" | grep -q '^Goal: '; then
+# Format check. A first stanza without a Goal: line is refused: /done would have
+# nothing to check (an input file goal.sh could not read arrives as empty text
+# and used to be written at rc 0). An amendment may restate only Budget: or
+# Acceptance:, so it only warns.
+if ! printf '%s\n' "$INPUT" | grep -q '^Goal: '; then
+  if [ ! -f "$GOAL_FILE" ]; then
+    echo "[goal] ERROR: input has no 'Goal: ' line; nothing written (a first stanza needs one)" >&2
+    exit 2
+  fi
   echo "[goal] WARNING: input missing 'Goal: ' line" >&2
 fi
 if ! echo "$INPUT" | grep -q '^Acceptance:'; then

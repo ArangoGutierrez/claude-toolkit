@@ -1,6 +1,6 @@
 ---
 name: handoff
-description: Generate a structured handoff prompt to start a fresh session with full context. Use ONLY when the user explicitly requests a handoff (or asks to wrap up/end the session); never invoke it on your own judgment because a task finished or context feels long. `/handoff --epic` instead produces an epic-launch brief for a session that must drive a large goal to completion autonomously.
+description: Write a handoff prompt for a fresh session. Only when the user asks for a handoff or to wrap up.
 user-invocable: true
 ---
 
@@ -20,10 +20,9 @@ path into it.
 ## When NOT to use — these are not triggers
 
 Finishing a task, closing a milestone, merging a PR, or reaching a "natural stopping point"
-does NOT justify a handoff. Neither does context usage on its own: `context-watch.sh` fires
-an advisory at 90%, and even that is a number to REPORT, not a licence to stop. Below that
-threshold, context is not a topic — do not raise it, do not draft a wrap-up, do not offer
-to hand off. During an explicitly-requested autonomous run, proposing an unrequested handoff
+does NOT justify a handoff. Neither does context usage: Claude Code compacts the conversation
+when it fills, so context is a number to REPORT when asked, not a licence to stop. It is not
+a topic: do not raise it, do not draft a wrap-up, do not offer to hand off. During an explicitly-requested autonomous run, proposing an unrequested handoff
 is a failure; log the ledger and continue to the next task instead.
 
 ## What it does

@@ -558,6 +558,22 @@ const results = await pipeline(
 
 const scored = (results || []).filter(Boolean).flat().filter(Boolean)
 const survivors = scored.filter((f) => typeof f.score === 'number' && f.score >= 80)
+// The 50-79 band is returned, never posted. Across 8 real reviews only one finding
+// cleared 80 and 7 of the posted reviews drew their substance from this band, which
+// the operator had to dig out of the journal by hand. It is the caller's to verify
+// against the tree before any of it reaches a PR; nothing here posts it.
+const subThreshold = scored
+  .filter((f) => typeof f.score === 'number' && f.score >= 50 && f.score < 80)
+  .sort((a, b) => b.score - a.score)
+  .map((f) => ({
+    file: f.file,
+    line: f.line,
+    description: f.description,
+    severity: f.severity,
+    score: f.score,
+    reviewer: f.reviewer,
+    reason: f.reason,
+  }))
 const rankOf = (s) => (s === 'must-fix' ? 0 : s === 'should-fix' ? 1 : s === 'consider' ? 2 : 3)
 
 log(`pr-review-fanout: scored ${scored.length} finding(s), ${survivors.length} survived (score >= 80)`)
@@ -585,6 +601,7 @@ if (reviewers.length > 0 && liveReviewers === 0) {
     summary_lead: '',
     degradedReviewers,
     counts: { raw: scored.length, survived: survivors.length, refuted: 0, posting: 0 },
+    subThreshold,
     error: abortError,
     deadReviewerCount,
     attemptedReviewerCount: reviewers.length,
@@ -672,13 +689,19 @@ const INLINE_SEVERITIES = new Set(['must-fix', 'should-fix'])
 const toVerify = survivors.filter((f) => INLINE_SEVERITIES.has(f.severity))
 let refutedCount = 0
 if (toVerify.length) {
-  const verdicts = await parallel(toVerify.map((f) => () =>
+  // Pair each verdict with its finding through the INDEX the thunk returns,
+  // never through an object that came back out of parallel(): the Workflow
+  // runtime hands those back as copies, so flagging one marked the copy and a
+  // refuted finding still posted. Bounds-check it, the same defence Reconcile
+  // uses below.
+  const verdicts = await parallel(toVerify.map((f, i) => () =>
     agent(refutePrompt(f), {
       label: `verify:${f.file}:${f.line}`, phase: 'Verify', schema: VERDICT_SCHEMA, model: 'opus',
-    }).then((v) => ({ f, v }))))
+    }).then((v) => ({ i, v }))))
   for (const entry of verdicts) {
-    if (!entry) continue
-    const { f, v } = entry
+    if (!entry || !Number.isInteger(entry.i) || entry.i < 0 || entry.i >= toVerify.length) continue
+    const f = toVerify[entry.i]
+    const v = entry.v
     // A dead refuter keeps the finding. Fail-open is deliberate: an agent that
     // died proves nothing about the finding, and silently deleting real
     // findings on infrastructure failure is the worse of the two errors. The
@@ -859,6 +882,7 @@ const out = {
     refuted: refutedCount,
     posting: finalFindings.length,
   },
+  subThreshold,
 }
 if (reconcileSummary) out.reconcile = reconcileSummary
 return out

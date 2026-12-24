@@ -2,19 +2,34 @@
 
 YAML-based config (NAT-compatible). Enforces the odd-N invariant on the
 COUNT OF ENABLED PANELISTS (not total). Whitelists backend strings so
-typos surface at load time, not dispatch time. nat-* backends require
-'model'; claude-subagent backend requires 'subagent_type'.
+typos surface at load time, not dispatch time. Model backends (nat-*,
+codex-cli, http-classifier) require 'model'; claude-subagent backend requires
+'subagent_type'.
 """
 from __future__ import annotations
 from dataclasses import dataclass, field
 from pathlib import Path
 from typing import Literal
+from urllib.parse import urlparse
 
 import yaml
 
-VALID_BACKENDS = {"nat-nim", "nat-anthropic", "nat-openai", "claude-subagent"}
+VALID_BACKENDS = {
+    "nat-nim", "nat-anthropic", "nat-openai", "claude-subagent",
+    "codex-cli", "http-classifier",
+}
+# Backends that call a named model and so require `model`.
+MODEL_BACKENDS = {"nat-nim", "nat-anthropic", "nat-openai", "codex-cli", "http-classifier"}
+# Backends that can only answer blinded (a CHOICE, never a VERDICT).
+BLIND_ONLY_BACKENDS = {"http-classifier"}
+# Reasoning levels `codex exec -c model_reasoning_effort=...` accepts.
+VALID_REASONING_EFFORTS = {"low", "medium", "high", "xhigh", "max", "ultra"}
 VALID_HARD_THRESHOLDS = {"majority", "supermajority"}
 VALID_FAILURE_MODES = {"strict", "graceful", "auto"}
+VALID_VETO_MODES = {"shadow", "enforce"}
+VALID_VETO_BACKENDS = {"http-classifier"}
+DEFAULT_CLASSIFIER_PATH = "/v1/classify"
+LOOPBACK_HOSTS = {"127.0.0.1", "localhost", "::1"}
 
 
 class ConfigError(Exception):
@@ -33,6 +48,7 @@ class Panelist:
     temperature: float = 0.3
     timeout_seconds: int = 60
     blind: bool = False       # hide the recommendation from this panelist
+    reasoning_effort: str = "low"  # codex-cli only
 
 
 @dataclass
@@ -54,6 +70,15 @@ class Severity:
 @dataclass
 class FailureMode:
     on_panelist_error: Literal["strict", "graceful", "auto"] = "auto"
+    # When set, a panel with at least `quorum` valid votes decides on them
+    # (severity.decide); fewer is ERROR. None keeps on_panelist_error alone.
+    quorum: int | None = None
+
+
+@dataclass
+class Run:
+    """`panel run`: the wall-clock budget for the whole external fan-out."""
+    budget_seconds: float = 60
 
 
 @dataclass
@@ -69,6 +94,53 @@ class Telemetry:
 
 
 @dataclass
+class Veto:
+    """Optional blinded check on HOLD auto-takes. It never votes.
+
+    backend 'http-classifier' POSTs the blinded options as JSON to
+    <base_url><path> and reads back one probability per option (the request
+    and response shapes are in panel/veto.py). base_url and path may be left
+    at their defaults and supplied at run time through
+    $CLAUDE_PANEL_VETO_ENDPOINT and $CLAUDE_PANEL_VETO_PATH, so a private
+    endpoint never has to live in a shared config file. http-classifier
+    panelist seats use the same endpoint and path.
+    """
+    enabled: bool = False
+    mode: Literal["shadow", "enforce"] = "shadow"
+    backend: str = "http-classifier"
+    base_url: str = ""
+    path: str = DEFAULT_CLASSIFIER_PATH
+    model: str = ""
+    timeout_seconds: float = 10.0
+    p_max: float = 0.2      # veto only if P(recommended) <= p_max
+    margin: float = 0.3     # ... and P(best) - P(recommended) >= margin
+
+
+def path_is_acceptable(path: str) -> bool:
+    """An absolute URL path and nothing more: it starts with one '/', and
+    carries no query, fragment, whitespace, '..' segment or other host."""
+    if not path.startswith("/") or path.startswith("//"):
+        return False
+    if not (path.isascii() and path.isprintable()) or any(c in path for c in "?# \t"):
+        return False
+    return ".." not in path.split("/")
+
+
+def endpoint_is_acceptable(url: str) -> bool:
+    """https anywhere; plain http only to a loopback host (local server).
+
+    URLs carrying userinfo are refused: a key belongs in the env vars, and
+    an `@` in the authority is also how lookalike hosts are built.
+    """
+    parsed = urlparse(url)
+    if parsed.username is not None or parsed.password is not None:
+        return False
+    if parsed.scheme == "https":
+        return bool(parsed.hostname)
+    return parsed.scheme == "http" and parsed.hostname in LOOPBACK_HOSTS
+
+
+@dataclass
 class Config:
     version: str
     panelists: list[Panelist]
@@ -76,6 +148,8 @@ class Config:
     failure_mode: FailureMode = field(default_factory=FailureMode)
     re_brainstorm: ReBrainstorm = field(default_factory=ReBrainstorm)
     telemetry: Telemetry = field(default_factory=Telemetry)
+    veto: Veto = field(default_factory=Veto)
+    run: Run = field(default_factory=Run)
 
 
 def load_config(path: str | Path) -> Config:
@@ -104,7 +178,7 @@ def load_config(path: str | Path) -> Config:
             )
         model = p.get("model", "")
         subagent_type = p.get("subagent_type", "")
-        if backend.startswith("nat-") and not model:
+        if backend in MODEL_BACKENDS and not model:
             raise ConfigError(
                 f"config: panelists[{i}].model is required for backend '{backend}'"
             )
@@ -114,15 +188,16 @@ def load_config(path: str | Path) -> Config:
                 f"backend 'claude-subagent'"
             )
         blind = bool(p.get("blind", False))
-        if blind and backend.startswith("nat-"):
-            # dispatch.py rewrites any reply without a VERDICT line to
-            # ERROR, and a blinded panelist replies with CHOICE. Such a
-            # seat would return ERROR on every question, so fail loud here
-            # rather than silently at dispatch time.
+        if backend in BLIND_ONLY_BACKENDS and not blind:
             raise ConfigError(
-                f"config: panelists[{i}] (id '{pid}') sets blind: true, which "
-                f"backend '{backend}' does not support. Blinding is only "
-                f"supported on the 'claude-subagent' backend today."
+                f"config: panelists[{i}] (id '{pid}') uses backend '{backend}', "
+                f"which only answers blinded; set blind: true"
+            )
+        reasoning_effort = str(p.get("reasoning_effort", "low"))
+        if reasoning_effort not in VALID_REASONING_EFFORTS:
+            raise ConfigError(
+                f"config: panelists[{i}].reasoning_effort must be one of "
+                f"{sorted(VALID_REASONING_EFFORTS)}, got '{reasoning_effort}'"
             )
         panelists.append(Panelist(
             id=pid,
@@ -135,6 +210,7 @@ def load_config(path: str | Path) -> Config:
             temperature=float(p.get("temperature", 0.3)),
             timeout_seconds=int(p.get("timeout_seconds", 60)),
             blind=blind,
+            reasoning_effort=reasoning_effort,
         ))
 
     enabled_count = sum(1 for p in panelists if p.enabled)
@@ -166,9 +242,16 @@ def load_config(path: str | Path) -> Config:
         )
 
     fm_raw = raw.get("failure_mode") or {}
+    quorum = fm_raw.get("quorum")
     failure_mode = FailureMode(
-        on_panelist_error=fm_raw.get("on_panelist_error", "auto")
+        on_panelist_error=fm_raw.get("on_panelist_error", "auto"),
+        quorum=None if quorum is None else int(quorum),
     )
+    if failure_mode.quorum is not None and not 1 <= failure_mode.quorum <= enabled_count:
+        raise ConfigError(
+            f"failure_mode.quorum must be in [1, {enabled_count}] "
+            f"(the enabled-panelist count), got {failure_mode.quorum}"
+        )
     if failure_mode.on_panelist_error not in VALID_FAILURE_MODES:
         raise ConfigError(
             f"failure_mode.on_panelist_error must be one of "
@@ -198,4 +281,97 @@ def load_config(path: str | Path) -> Config:
         failure_mode=failure_mode,
         re_brainstorm=re_brainstorm,
         telemetry=telemetry,
+        veto=_load_veto(raw.get("veto")),
+        run=_load_run(raw.get("run")),
     )
+
+
+def _load_run(r) -> Run:
+    r = r or {}
+    if not isinstance(r, dict):
+        raise ConfigError(f"run must be a mapping, got {type(r).__name__}")
+    budget = r.get("budget_seconds", 60)
+    if isinstance(budget, bool) or not isinstance(budget, (int, float)) \
+            or not 0 < budget <= 600:
+        raise ConfigError(f"run.budget_seconds must be in (0, 600], got {budget}")
+    return Run(budget_seconds=budget)
+
+
+def _load_veto(v) -> Veto:
+    """Parse and validate the optional veto block. Absent means disabled.
+
+    Types are checked strictly: `enabled: "false"` must not turn into True,
+    and a malformed block must surface as a ConfigError from lint-config,
+    never as a traceback from aggregate.
+    """
+    if v is None:
+        v = {}
+    if not isinstance(v, dict):
+        raise ConfigError(f"veto must be a mapping, got {type(v).__name__}")
+
+    def _bool(name, default):
+        value = v.get(name, default)
+        if not isinstance(value, bool):
+            raise ConfigError(f"veto.{name} must be true or false, got {value!r}")
+        return value
+
+    def _str(name, default):
+        value = v.get(name, default)
+        if value is None:
+            value = ""
+        if not isinstance(value, str):
+            raise ConfigError(f"veto.{name} must be a string, got {value!r}")
+        return value
+
+    def _num(name, default):
+        value = v.get(name, default)
+        if isinstance(value, bool) or not isinstance(value, (int, float)):
+            raise ConfigError(f"veto.{name} must be a number, got {value!r}")
+        return float(value)
+
+    veto = Veto(
+        enabled=_bool("enabled", False),
+        mode=_str("mode", "shadow"),
+        backend=_str("backend", "http-classifier"),
+        base_url=_str("base_url", ""),
+        path=_str("path", DEFAULT_CLASSIFIER_PATH),
+        model=_str("model", ""),
+        timeout_seconds=_num("timeout_seconds", 10.0),
+        p_max=_num("p_max", 0.2),
+        margin=_num("margin", 0.3),
+    )
+
+    if veto.mode not in VALID_VETO_MODES:
+        raise ConfigError(
+            f"veto.mode must be one of {sorted(VALID_VETO_MODES)}, got '{veto.mode}'"
+        )
+    if veto.backend not in VALID_VETO_BACKENDS:
+        raise ConfigError(
+            f"veto.backend must be one of {sorted(VALID_VETO_BACKENDS)}, "
+            f"got '{veto.backend}'"
+        )
+    for name in ("p_max", "margin"):
+        value = getattr(veto, name)
+        if not 0.0 <= value <= 1.0:
+            raise ConfigError(f"veto.{name} must be in [0, 1], got {value}")
+    if not 0.0 < veto.timeout_seconds <= 60.0:
+        raise ConfigError(
+            f"veto.timeout_seconds must be in (0, 60], got {veto.timeout_seconds}"
+        )
+    if veto.base_url:
+        if urlparse(veto.base_url).username is not None:
+            raise ConfigError("veto.base_url must not embed credentials; use the key env vars")
+        if not endpoint_is_acceptable(veto.base_url):
+            raise ConfigError(
+                f"veto.base_url must use https (plain http only to a loopback "
+                f"host), got '{veto.base_url}'"
+            )
+    if not path_is_acceptable(veto.path):
+        raise ConfigError(
+            f"veto.path must be an absolute URL path such as "
+            f"'{DEFAULT_CLASSIFIER_PATH}' (no query, fragment, '..' or host), "
+            f"got '{veto.path}'"
+        )
+    if veto.enabled and not veto.model:
+        raise ConfigError("veto.model is required when veto.enabled is true")
+    return veto

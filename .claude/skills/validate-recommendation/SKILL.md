@@ -22,27 +22,28 @@ config-driven; it does NOT assume a fixed panel: always enumerate the
 enabled set from the config.
 
 This skill is the GATING path, used only while the user is away from the
-Mac. While they are present (and in `CLAUDE_PANEL=advise` mode) the hook
-never blocks: it lets the question through and starts `panel advise` in the
-background, and `panel-advice-surface.sh` hands its verdict to the session
-after the user answers. The advisor runs only the external seats; a
-`claude-subagent` seat needs a session to spawn it and counts as missing
-there. If such advice arrives, mention it in one line only when it dissents
-from the option the user chose.
+Mac, or when the hook cannot tell. While they are present (and in
+`CLAUDE_PANEL=advise` mode, and in any session the Claude desktop app runs on
+a Linux host) the hook never blocks: it lets the question through and starts
+`panel advise` in the background, and `panel-advice-surface.sh` hands its
+verdict to the session after the user answers. The advisor runs only the
+external seats; a `claude-subagent` seat needs a session to spawn it and
+counts as missing there. If such advice arrives, mention it in one line only
+when it dissents from the option the user chose.
 
 ## Inputs
 
 The hook wrote tool input to a session state file:
 
 ```
-STATE_FILE="${TMPDIR:-/tmp}/claude-panel-${CLAUDE_SESSION_ID:-$PPID}.json"
+STATE_FILE="${TMPDIR:-/tmp}/claude-panel-${CLAUDE_SESSION_ID:-${CLAUDE_CODE_SESSION_ID:-$PPID}}.json"
 ```
 
-When `CLAUDE_SESSION_ID` is unset, both hook and skill resolve `$PPID`
-to the same value (the Claude Code parent process), so the skill reads
-exactly the file the hook wrote. Two concurrent CC sessions get
-different `$PPID`s and therefore different state-file paths — the old
-`-unknown` sentinel collided across sessions.
+The hook names the file after the session id in its input, which a Bash call
+sees as `$CLAUDE_CODE_SESSION_ID`, so the skill reads exactly the file the
+hook wrote. Two concurrent CC sessions have different ids and therefore
+different state-file paths. If that path does not exist, use the one the
+hook printed on stderr (its `$TMPDIR` may differ from the sandbox's).
 
 Read it via the `Read` tool. If the file is missing, emit the
 user-visible message "Panel state file missing; asking the original
@@ -122,7 +123,7 @@ Read `echo "${CLAUDE_PANEL_PROFILE:-}"` via Bash.
   disagree with what was dispatched):
 
 ```bash
-CONFIG_RESOLVED="${TMPDIR:-/tmp}/panel-config-resolved-${CLAUDE_SESSION_ID:-$PPID}.yml"
+CONFIG_RESOLVED="${TMPDIR:-/tmp}/panel-config-resolved-${CLAUDE_SESSION_ID:-${CLAUDE_CODE_SESSION_ID:-$PPID}}.yml"
 "${CLAUDE_PANEL_PYTHON:-python3.12}" - "$CONFIG" "$CONFIG_RESOLVED" <<'PY'
 import sys, yaml
 cfg = yaml.safe_load(open(sys.argv[1]))
@@ -137,7 +138,7 @@ PY
 ### 3. Create the per-session workdir
 
 ```bash
-WORKDIR="${HOME}/.claude/panel/work/${CLAUDE_SESSION_ID:-$PPID}"
+WORKDIR="${HOME}/.claude/panel/work/${CLAUDE_SESSION_ID:-${CLAUDE_CODE_SESSION_ID:-$PPID}}"
 mkdir -p "$WORKDIR" && chmod 0700 "$WORKDIR"
 ```
 
@@ -162,8 +163,8 @@ denies, and fails with "Operation not permitted" inside it. Codex itself
 still runs in its own read-only sandbox.
 
 ```bash
-QPAYLOAD="${TMPDIR:-/tmp}/panel-question-${CLAUDE_SESSION_ID:-$PPID}-q<N>.json"
-export CLAUDE_SESSION_ID="$(jq -r '.session_id' "${TMPDIR:-/tmp}/claude-panel-${CLAUDE_SESSION_ID:-$PPID}.json")" && \
+QPAYLOAD="${TMPDIR:-/tmp}/panel-question-${CLAUDE_SESSION_ID:-${CLAUDE_CODE_SESSION_ID:-$PPID}}-q<N>.json"
+export CLAUDE_SESSION_ID="$(jq -r '.session_id' "${TMPDIR:-/tmp}/claude-panel-${CLAUDE_SESSION_ID:-${CLAUDE_CODE_SESSION_ID:-$PPID}}.json")" && \
 cd "${HOME}/.claude/skills/validate-recommendation" && \
 DIRECTIVE_JSON=$("${CLAUDE_PANEL_PYTHON:-python3.12}" -m panel run --aggregate \
     --config "${CONFIG_RESOLVED:-$CONFIG}" \
@@ -193,7 +194,7 @@ panelist's prompt. Blinding is applied automatically from each panelist's
 recommended option to a blinded panelist.
 
 ```bash
-QPAYLOAD="${TMPDIR:-/tmp}/panel-question-${CLAUDE_SESSION_ID:-$PPID}-q<N>.json"
+QPAYLOAD="${TMPDIR:-/tmp}/panel-question-${CLAUDE_SESSION_ID:-${CLAUDE_CODE_SESSION_ID:-$PPID}}-q<N>.json"
 # Write JSON: {"question": ..., "options": [{"label":..., "description":...}],
 #              "recommended_label": ..., "reasoning": ...}
 # reasoning comes from the recommended option's description; if there is
@@ -212,7 +213,7 @@ for PID in <each enabled panelist id>; do
     --panelist "$PID" \
     --config "${CONFIG_RESOLVED:-$CONFIG}" \
     --question-file "$QPAYLOAD" \
-    --output "${TMPDIR:-/tmp}/panel-prompt-${CLAUDE_SESSION_ID:-$PPID}-q<N>-${PID}.txt"
+    --output "${TMPDIR:-/tmp}/panel-prompt-${CLAUDE_SESSION_ID:-${CLAUDE_CODE_SESSION_ID:-$PPID}}-q<N>-${PID}.txt"
 done
 ```
 
@@ -252,18 +253,17 @@ For EACH enabled panelist from the config enumeration above:
   `Bash` tool call in your fan-out message. Export `CLAUDE_SESSION_ID`
   from the state file's `session_id` field in the SAME command —
   `panel/trace.py` reads it from the environment for verdict-line
-  telemetry, and it is otherwise never a real exported variable (only
-  ever referenced with a `${CLAUDE_SESSION_ID:-$PPID}` fallback), which
-  is why trace lines were showing `session=unknown`:
+  telemetry, and Claude Code itself exports only
+  `CLAUDE_CODE_SESSION_ID`:
 
   ```bash
-  export CLAUDE_SESSION_ID="$(jq -r '.session_id' "${TMPDIR:-/tmp}/claude-panel-${CLAUDE_SESSION_ID:-$PPID}.json")" && \
+  export CLAUDE_SESSION_ID="$(jq -r '.session_id' "${TMPDIR:-/tmp}/claude-panel-${CLAUDE_SESSION_ID:-${CLAUDE_CODE_SESSION_ID:-$PPID}}.json")" && \
   cd "${HOME}/.claude/skills/validate-recommendation" && \
       "${CLAUDE_PANEL_PYTHON:-python3.12}" -m panel dispatch \
       --panelist "<id>" \
       --config "${CONFIG_RESOLVED:-$CONFIG}" \
       --persona "${HOME}/.claude/skills/validate-recommendation/personas/<role-lowercase>.md" \
-      --prompt-file "${TMPDIR:-/tmp}/panel-prompt-${CLAUDE_SESSION_ID:-$PPID}-q<N>-<id>.txt" \
+      --prompt-file "${TMPDIR:-/tmp}/panel-prompt-${CLAUDE_SESSION_ID:-${CLAUDE_CODE_SESSION_ID:-$PPID}}-q<N>-<id>.txt" \
       --output "${WORKDIR}/<id>.verdict"
   ```
 
@@ -301,7 +301,7 @@ For EACH enabled panelist from the config enumeration above:
   cd "${HOME}/.claude/skills/validate-recommendation" && \
       "${CLAUDE_PANEL_PYTHON:-python3.12}" -m panel veto-score \
       --config "${CONFIG_RESOLVED:-$CONFIG}" \
-      --question-file "${TMPDIR:-/tmp}/panel-question-${CLAUDE_SESSION_ID:-$PPID}-q<N>.json" \
+      --question-file "${TMPDIR:-/tmp}/panel-question-${CLAUDE_SESSION_ID:-${CLAUDE_CODE_SESSION_ID:-$PPID}}-q<N>.json" \
       --output "${WORKDIR}/veto-q<N>.signal"
   ```
 
@@ -346,14 +346,14 @@ Same rule as dispatch: export `CLAUDE_SESSION_ID` from the state file's
 carry the real session instead of `session=unknown`.
 
 ```bash
-DIRECTIVE_JSON=$(export CLAUDE_SESSION_ID="$(jq -r '.session_id' "${TMPDIR:-/tmp}/claude-panel-${CLAUDE_SESSION_ID:-$PPID}.json")" && \
+DIRECTIVE_JSON=$(export CLAUDE_SESSION_ID="$(jq -r '.session_id' "${TMPDIR:-/tmp}/claude-panel-${CLAUDE_SESSION_ID:-${CLAUDE_CODE_SESSION_ID:-$PPID}}.json")" && \
     cd "${HOME}/.claude/skills/validate-recommendation" && \
     "${CLAUDE_PANEL_PYTHON:-python3.12}" -m panel aggregate \
     --config "${CONFIG_RESOLVED:-$CONFIG}" \
     --verdicts-dir "$WORKDIR" \
     --recommended-label "<recommended_label from state for THIS question>" \
     --veto-signal "${WORKDIR}/veto-q<N>.signal" \
-    --question-file "${TMPDIR:-/tmp}/panel-question-${CLAUDE_SESSION_ID:-$PPID}-q<N>.json")
+    --question-file "${TMPDIR:-/tmp}/panel-question-${CLAUDE_SESSION_ID:-${CLAUDE_CODE_SESSION_ID:-$PPID}}-q<N>.json")
 ```
 
 Capture stdout into `$DIRECTIVE_JSON`. It's a single-line JSON object.
@@ -486,10 +486,10 @@ with the panelist ids you enumerated (you know both sets; do not glob
 `-q*.json` or `-q*-*.txt`):
 
 ```bash
-rm -f "${TMPDIR:-/tmp}/panel-question-${CLAUDE_SESSION_ID:-$PPID}-q0.json"
-rm -f "${TMPDIR:-/tmp}/panel-prompt-${CLAUDE_SESSION_ID:-$PPID}-q0-da.txt"
-rm -f "${TMPDIR:-/tmp}/panel-prompt-${CLAUDE_SESSION_ID:-$PPID}-q0-pe.txt"
-rm -f "${TMPDIR:-/tmp}/panel-prompt-${CLAUDE_SESSION_ID:-$PPID}-q0-qa.txt"
+rm -f "${TMPDIR:-/tmp}/panel-question-${CLAUDE_SESSION_ID:-${CLAUDE_CODE_SESSION_ID:-$PPID}}-q0.json"
+rm -f "${TMPDIR:-/tmp}/panel-prompt-${CLAUDE_SESSION_ID:-${CLAUDE_CODE_SESSION_ID:-$PPID}}-q0-da.txt"
+rm -f "${TMPDIR:-/tmp}/panel-prompt-${CLAUDE_SESSION_ID:-${CLAUDE_CODE_SESSION_ID:-$PPID}}-q0-pe.txt"
+rm -f "${TMPDIR:-/tmp}/panel-prompt-${CLAUDE_SESSION_ID:-${CLAUDE_CODE_SESSION_ID:-$PPID}}-q0-qa.txt"
 # ... then the same four lines for q1, q2, ... — one payload plus one
 # prompt file per enabled panelist, for every question index you actually
 # dispatched. Use the ids from YOUR enumeration, not this example's:
@@ -497,7 +497,7 @@ rm -f "${TMPDIR:-/tmp}/panel-prompt-${CLAUDE_SESSION_ID:-$PPID}-q0-qa.txt"
 # writes theirs. Skip indices that were never a (Recommended) question —
 # there is no file for them, and rm -f on a missing path is a no-op.
 #
-# ${CLAUDE_SESSION_ID:-$PPID} must match the fallback used when the files
+# ${CLAUDE_SESSION_ID:-${CLAUDE_CODE_SESSION_ID:-$PPID}} must match the fallback used when the files
 # were built. A bare ${CLAUDE_SESSION_ID} resolves to an empty string in a
 # session where it is unset, and removes a path nothing ever wrote.
 ```

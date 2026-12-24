@@ -46,14 +46,21 @@ RECOMMENDED_LABEL=$(echo "$INPUT" \
              | select(contains("(Recommended)"))' 2>/dev/null \
     | head -n 1)
 
-# Fall back to $PPID (the spawning Claude Code process's PID) so each
-# concurrent CC session gets a unique state-file path. The literal
-# "unknown" sentinel makes the path shared, which causes session A's
-# panel-skill cleanup to delete the file session B's skill is mid-read on.
-# $PPID is stable across the hook → skill chain in one CC session (both
-# are spawned by the same CC process), so the skill computes the same
-# path the hook wrote.
-SID="${CLAUDE_SESSION_ID:-$PPID}"
+# Session key for the state, advice and trace entries. Claude Code gives a hook
+# the session id only in its input JSON; $CLAUDE_SESSION_ID is an override
+# (tests, or a wrapper that runs this hook outside Claude Code). $PPID is the
+# last resort: hook calls of one session can run under different parent
+# processes (18 of them seen in one session on a Linux host), and then
+# panel-advice-surface.sh and the re-entry guard look for files under a name
+# nobody wrote. Never a shared literal such as "unknown", which would let one
+# session delete another's state file. The id becomes part of a path, so
+# anything but a plain name is refused. In a Bash call the skill reads the
+# same id from $CLAUDE_CODE_SESSION_ID.
+SID="${CLAUDE_SESSION_ID:-}"
+if [ -z "$SID" ]; then
+    SID=$(echo "$INPUT" | jq -r '.session_id // ""' 2>/dev/null)
+    [[ "$SID" =~ ^[A-Za-z0-9_-]+$ ]] || SID=$PPID
+fi
 TMP="${TMPDIR:-/tmp}"
 STATE_FILE="$TMP/claude-panel-${SID}.json"
 TIMEOUT="${CLAUDE_PANEL_TIMEOUT:-90}"
@@ -68,11 +75,12 @@ mkdir -p "$(dirname "$TRACE_LOG")" 2>/dev/null
 # is the Mac's input idle time, IOHIDSystem's HIDIdleTime in nanoseconds: any
 # keyboard or mouse input, in any app or session, resets it. Idle under
 # CLAUDE_PANEL_AWAY_AFTER seconds (default 600) is present. Without ioreg
-# (Linux) the idle time comes from tmux or the ssh tty, below. When it cannot
-# be read (missing, garbled or out-of-range output) the decision is "unknown"
-# and the panel runs, as it did before this check existed; an unreadable
-# value must never become 0 s, which would read as present and skip the
-# panel silently.
+# (Linux) the idle time comes from tmux or the ssh tty, below, and a session
+# with neither that the Claude desktop app started counts as present. When the
+# idle time cannot be read (missing, garbled or out-of-range output) the
+# decision is "unknown" and the panel runs, as it did before this check
+# existed; an unreadable value must never become 0 s, which would read as
+# present and skip the panel silently.
 # Every AskUserQuestion logs one presence line, marked or not, so the
 # threshold can be tuned against answer times in the transcripts.
 AWAY_AFTER="${CLAUDE_PANEL_AWAY_AFTER:-600}"
@@ -80,6 +88,7 @@ if ! [[ "$AWAY_AFTER" =~ ^[0-9]+$ ]]; then
     AWAY_AFTER=600
 fi
 HID_IDLE=""
+DESKTOP_PRESENT=0
 if command -v ioreg >/dev/null 2>&1; then
     HID_NS=$(ioreg -c IOHIDSystem 2>/dev/null | awk '/"HIDIdleTime"/ {print $NF; exit}')
     # At most 18 digits (about 31 years): bash arithmetic wraps above 2^63,
@@ -121,6 +130,13 @@ else
         else
             ACTIVE_AT=$(stat -f %a -- "$SSH_TTY" 2>/dev/null)
         fi
+    elif [ "${CLAUDE_CODE_ENTRYPOINT:-}" = "claude-desktop" ] && [ "$AWAY_AFTER" -gt 0 ]; then
+        # The desktop app runs this session over its own connection: there is
+        # no terminal to read, and the question appears in the app. Holding it
+        # for the panel only delays the user (measured: 102 of 102 marked
+        # questions held, median 53 s). A threshold of 0 still means "always
+        # run the panel".
+        DESKTOP_PRESENT=1
     fi
     NOW_S=$(date +%s)
     if [[ "$ACTIVE_AT" =~ ^[0-9]{1,18}$ ]] && [[ "$NOW_S" =~ ^[0-9]{1,18}$ ]] \
@@ -132,10 +148,10 @@ fi
 if [ -z "$RECOMMENDED_LABEL" ]; then
     MARKED=0
     DECISION="-"
-elif [ -z "$HID_IDLE" ]; then
+elif [ -z "$HID_IDLE" ] && [ "$DESKTOP_PRESENT" = 0 ]; then
     MARKED=1
     DECISION=unknown
-elif [ "$HID_IDLE" -lt "$AWAY_AFTER" ]; then
+elif [ "$DESKTOP_PRESENT" = 1 ] || [ "$HID_IDLE" -lt "$AWAY_AFTER" ]; then
     MARKED=1
     DECISION=present
     # Advise mode is logged apart so the census can tell the modes apart;

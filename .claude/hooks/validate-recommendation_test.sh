@@ -53,9 +53,10 @@ AWAY_NS=3600000000000
 # CLAUDE_PANEL_* variable the hook reads, except CLAUDE_PANEL_TRACE_LOG, which
 # every call sets explicitly. A test that needs one of them passes it after
 # the list (through $envs in run_hook), which env applies after the unsets.
-# TMUX, TMUX_PANE and SSH_TTY are the Linux presence sources (tests 25-33):
-# a runner inside tmux or ssh must not lend its own session to any test.
-PANEL_ENV_UNSET=(-u CLAUDE_PANEL -u CLAUDE_PANEL_AWAY_AFTER -u CLAUDE_PANEL_TIMEOUT -u CLAUDE_PANEL_DEBUG -u CLAUDE_PANEL_PROFILE -u CLAUDE_PANEL_ADVICE_DIR -u TMUX -u TMUX_PANE -u SSH_TTY)
+# TMUX, TMUX_PANE, SSH_TTY and CLAUDE_CODE_ENTRYPOINT are the Linux presence
+# sources (tests 25-37): a runner inside tmux, ssh or the desktop app must not
+# lend its own session to any test.
+PANEL_ENV_UNSET=(-u CLAUDE_PANEL -u CLAUDE_PANEL_AWAY_AFTER -u CLAUDE_PANEL_TIMEOUT -u CLAUDE_PANEL_DEBUG -u CLAUDE_PANEL_PROFILE -u CLAUDE_PANEL_ADVICE_DIR -u TMUX -u TMUX_PANE -u SSH_TTY -u CLAUDE_CODE_ENTRYPOINT)
 
 # Stand-in for `panel advise`: records its argv and a
 # copy of the hook input it was handed, after a delay, so a test can prove
@@ -811,6 +812,115 @@ fi
 if ! grep -q 'event=presence session=t33 uuid=uuid-t33 hid_idle=na marked=1 decision=unknown$' "$CLAUDE_PANEL_TRACE_LOG"; then
     echo "FAIL test33 tmux no fall-through: missing 'event=presence session=t33 uuid=uuid-t33 hid_idle=na marked=1 decision=unknown' in trace log"
     cat "$CLAUDE_PANEL_TRACE_LOG"
+    exit 1
+fi
+
+# Test 34: a session the Claude desktop app runs on Linux has neither tmux nor
+# $SSH_TTY, only CLAUDE_CODE_ENTRYPOINT=claude-desktop. The user is in the app,
+# so the question goes straight to them and the advisor starts. The idle time
+# stays "na": nothing measured it. Catches the entrypoint being ignored
+# (unknown, the panel holds every question).
+INPUT='{"tool_name":"AskUserQuestion","tool_input":{"questions":[{"question":"Pick one","options":[{"label":"Option A (Recommended)","description":"a"},{"label":"Option B","description":"b"}]}]},"session_id":"uuid-t34"}'
+run_hook "$INPUT" "PATH=$LINUX_PATH CLAUDE_CODE_ENTRYPOINT=claude-desktop FAKE_NOW=$FAKE_NOW FAKE_ADVISE_SLEEP=0" "t34" >/dev/null 2>&1 && RC=0 || RC=$?
+if [ "$RC" != "0" ]; then
+    echo "FAIL test34 linux desktop: expected exit 0 (question goes to the user), got $RC"
+    exit 1
+fi
+if ! grep -q 'event=presence session=t34 uuid=uuid-t34 hid_idle=na marked=1 decision=present$' "$CLAUDE_PANEL_TRACE_LOG"; then
+    echo "FAIL test34 linux desktop: missing 'event=presence session=t34 uuid=uuid-t34 hid_idle=na marked=1 decision=present' in trace log"
+    cat "$CLAUDE_PANEL_TRACE_LOG"
+    exit 1
+fi
+for _ in $(seq 1 50); do
+    [ -f "$ADVICE_DIR/fake-advise-t34.argv" ] && break
+    sleep 0.1
+done
+if [ ! -f "$ADVICE_DIR/fake-advise-t34.argv" ]; then
+    echo "FAIL test34 linux desktop: the background advisor did not start"
+    exit 1
+fi
+
+# Test 35: any other entrypoint on Linux (a plain `claude` in a shell with no
+# tty to read) stays unknown. Catches testing that the variable is set
+# instead of what it says.
+INPUT='{"tool_name":"AskUserQuestion","tool_input":{"questions":[{"question":"Pick one","options":[{"label":"Option A (Recommended)","description":"a"},{"label":"Option B","description":"b"}]}]},"session_id":"uuid-t35"}'
+run_hook "$INPUT" "PATH=$LINUX_PATH CLAUDE_CODE_ENTRYPOINT=cli FAKE_NOW=$FAKE_NOW" "t35" >/dev/null 2>&1 && RC=0 || RC=$?
+if [ "$RC" != "2" ]; then
+    echo "FAIL test35 linux cli: expected exit 2 (panel), got $RC"
+    exit 1
+fi
+
+# Test 36: on the Mac the desktop app does not count as presence: an hour
+# without input is still away. Catches the entrypoint check leaking out of
+# the Linux branch, which would switch the away path off on the Mac.
+INPUT='{"tool_name":"AskUserQuestion","tool_input":{"questions":[{"question":"Pick one","options":[{"label":"Option A (Recommended)","description":"a"},{"label":"Option B","description":"b"}]}]},"session_id":"uuid-t36"}'
+run_hook "$INPUT" "CLAUDE_CODE_ENTRYPOINT=claude-desktop" "t36" >/dev/null 2>&1 && RC=0 || RC=$?
+if [ "$RC" != "2" ]; then
+    echo "FAIL test36 mac desktop away: expected exit 2 (panel), got $RC"
+    exit 1
+fi
+
+# Test 37: a tmux or ssh terminal that can be read still decides, whatever the
+# entrypoint says: an ssh tty idle an hour is away. Catches the desktop check
+# running before the terminal checks.
+TTY37="$TMP/tty37"
+: > "$TTY37"
+set_times "$TTY37" "$((FAKE_NOW - 3600))" "$((FAKE_NOW - 3600))"
+INPUT='{"tool_name":"AskUserQuestion","tool_input":{"questions":[{"question":"Pick one","options":[{"label":"Option A (Recommended)","description":"a"},{"label":"Option B","description":"b"}]}]},"session_id":"uuid-t37"}'
+run_hook "$INPUT" "PATH=$LINUX_PATH SSH_TTY=$TTY37 CLAUDE_CODE_ENTRYPOINT=claude-desktop FAKE_NOW=$FAKE_NOW" "t37" >/dev/null 2>&1 && RC=0 || RC=$?
+if [ "$RC" != "2" ]; then
+    echo "FAIL test37 ssh beats desktop: expected exit 2 (panel), got $RC"
+    exit 1
+fi
+
+# Test 40: CLAUDE_PANEL_AWAY_AFTER=0 still runs the panel on every marked
+# question, in a Linux desktop session too: it is the documented switch for
+# unattended sessions. Catches the desktop check ignoring it.
+INPUT='{"tool_name":"AskUserQuestion","tool_input":{"questions":[{"question":"Pick one","options":[{"label":"Option A (Recommended)","description":"a"},{"label":"Option B","description":"b"}]}]},"session_id":"uuid-t40"}'
+run_hook "$INPUT" "PATH=$LINUX_PATH CLAUDE_CODE_ENTRYPOINT=claude-desktop CLAUDE_PANEL_AWAY_AFTER=0 FAKE_NOW=$FAKE_NOW" "t40" >/dev/null 2>&1 && RC=0 || RC=$?
+if [ "$RC" != "2" ]; then
+    echo "FAIL test40 always-panel switch: expected exit 2 (panel), got $RC"
+    exit 1
+fi
+
+# Test 38: without CLAUDE_SESSION_ID (Claude Code does not set it for hooks)
+# the files are named after the hook input's session_id, not $PPID. Every hook
+# call can run under a new parent process, so a pid key hides the advice from
+# panel-advice-surface.sh and the state file from the re-entry guard. The
+# second call is the same question from another parent: the guard must see the
+# first call's file and approve.
+INPUT='{"tool_name":"AskUserQuestion","tool_input":{"questions":[{"question":"Pick one","options":[{"label":"Option A (Recommended)","description":"a"},{"label":"Option B","description":"b"}]}]},"session_id":"uuid-t38"}'
+run_hook_no_sid() {
+    env -u CLAUDE_SESSION_ID "${PANEL_ENV_UNSET[@]}" PATH="$HIDBIN:$PATH" FAKE_HID_IDLE_NS="$AWAY_NS" TMPDIR="$TMP" CLAUDE_PANEL_TRACE_LOG="$CLAUDE_PANEL_TRACE_LOG" \
+        bash -c "echo '$1' | '$HOOK'; exit \$?" >/dev/null 2>&1
+}
+run_hook_no_sid "$INPUT" && RC=0 || RC=$?
+if [ "$RC" != "2" ] || [ ! -f "$TMP/claude-panel-uuid-t38.json" ]; then
+    echo "FAIL test38 session key: expected exit 2 and claude-panel-uuid-t38.json, got $RC"
+    ls "$TMP"
+    exit 1
+fi
+if [ "$(jq -r '.session_id' "$TMP/claude-panel-uuid-t38.json")" != "uuid-t38" ]; then
+    echo "FAIL test38 session key: the state file does not carry the real session id"
+    exit 1
+fi
+run_hook_no_sid "$INPUT" && RC=0 || RC=$?
+if [ "$RC" != "0" ]; then
+    echo "FAIL test38 session key: the re-issue from another parent should be approved (exit 0), got $RC"
+    exit 1
+fi
+
+# Test 39: a session_id that is not a plain name never becomes part of a path;
+# the hook falls back to $PPID. Catches a path separator reaching the state
+# file name.
+INPUT='{"tool_name":"AskUserQuestion","tool_input":{"questions":[{"question":"Pick one","options":[{"label":"Option A (Recommended)","description":"a"}]}]},"session_id":"x/../../escape"}'
+run_hook_no_sid "$INPUT" && RC=0 || RC=$?
+if [ "$RC" != "2" ]; then
+    echo "FAIL test39 unsafe session id: expected exit 2 with a \$PPID state file, got $RC"
+    exit 1
+fi
+if grep -q 'session=x/' "$CLAUDE_PANEL_TRACE_LOG"; then
+    echo "FAIL test39 unsafe session id: used as the session key"
     exit 1
 fi
 

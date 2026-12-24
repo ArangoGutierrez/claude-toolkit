@@ -165,7 +165,9 @@ The panel stands in for you while you are away. Presence is your idle time:
   as away.
 - **Linux:** inside tmux, the most recent `client_activity` among the
   session's attached clients; outside tmux, the access time of `$SSH_TTY`
-  (what `w` reports as idle).
+  (what `w` reports as idle). A session with neither that the Claude desktop
+  app started (`CLAUDE_CODE_ENTRYPOINT=claude-desktop`) counts as present:
+  there is no terminal to read, and the question appears in the app.
 
 Anything unreadable (no tool, garbled output, a time in the future) is
 `unknown`, and the gating panel runs.

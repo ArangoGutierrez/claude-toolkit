@@ -18,7 +18,12 @@ set -o pipefail
 INPUT=$(cat)
 [ "$(echo "$INPUT" | jq -r '.tool_name // ""' 2>/dev/null)" = "AskUserQuestion" ] || exit 0
 
-SID="${CLAUDE_SESSION_ID:-$PPID}"
+# The same session key as validate-recommendation.sh, or the advice is missed.
+SID="${CLAUDE_SESSION_ID:-}"
+if [ -z "$SID" ]; then
+    SID=$(echo "$INPUT" | jq -r '.session_id // ""' 2>/dev/null)
+    [[ "$SID" =~ ^[A-Za-z0-9_-]+$ ]] || SID=$PPID
+fi
 DIR="${CLAUDE_PANEL_ADVICE_DIR:-$HOME/.claude/panel/advice}"
 PENDING="$DIR/$SID.pending"
 ADVICE="$DIR/$SID.json"

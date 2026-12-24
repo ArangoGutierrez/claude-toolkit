@@ -65,4 +65,14 @@ OUT=$(run_hook s4 "") && RC=0 || RC=$?
 if [ "$RC" != "0" ] || [ -n "$OUT" ]; then echo "FAIL test4: rc=$RC out='$OUT'"; exit 1; fi
 if [ -e "$DIR/s4.json" ]; then echo "FAIL test4: empty advice not consumed"; exit 1; fi
 
+# Test 5: without CLAUDE_SESSION_ID the advice is found under the hook input's
+# session_id. The two hooks run under different parent processes, so a $PPID
+# key would never match the file validate-recommendation.sh had written.
+touch "$DIR/uuid-1.pending"
+echo '{"advice":[{"question":"Pick one","recommended_label":"A (Recommended)","verdict":"HOLD","summary":"3 of 3 hold."}]}' > "$DIR/uuid-1.json"
+OUT=$(env -u CLAUDE_SESSION_ID -u CLAUDE_PANEL_ADVICE_WAIT CLAUDE_PANEL_ADVICE_DIR="$DIR" bash -c "echo '$INPUT' | '$HOOK'; exit \$?") && RC=0 || RC=$?
+if [ "$RC" != "0" ] || ! echo "$OUT" | grep -qF '3 of 3 hold.'; then
+    echo "FAIL test5: advice keyed by session_id not surfaced (rc=$RC out='$OUT')"; exit 1
+fi
+
 echo "PASS"

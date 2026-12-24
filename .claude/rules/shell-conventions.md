@@ -7,8 +7,9 @@ paths:
 ---
 # Shell Conventions
 
-- The interactive shell is zsh: unquoted `$VAR` does not word-split, arrays are
-  1-indexed, an unmatched glob aborts the whole line. Anything stateful goes in a
+- The Bash tool runs the shell named by `$SHELL`: usually zsh on macOS and bash
+  on Linux. In zsh unquoted `$VAR` does not word-split, arrays are 1-indexed, an
+  unmatched glob aborts the whole line. Anything stateful goes in a
   `#!/bin/bash` script (macOS bash 3.2: no `mapfile`, no `local -n`).
 - Pipes eat exit codes: `cmd | tail && next` gates on `tail`. Use
   `cmd > out 2>&1; rc=$?` or `set -o pipefail`.

@@ -23,6 +23,7 @@ What this configuration adds:
 │   ├── test-quality-lint.sh       # PostToolUse/Write+Edit: block tautological or assertion-free tests
 │   ├── bash-audit-log.sh          # PostToolUse/Bash: append every command to the audit log
 │   ├── ai-tell-guard.py           # PreToolUse/Write+Edit (not wired here): block emoji, em-dashes, filler words
+│   ├── zsh-trap-guard.py          # PreToolUse/Bash (not wired here): block two bash habits that fail under zsh
 │   ├── budget-governor.sh         # Stop (not wired here): token-budget advisory
 │   ├── done-hook.sh               # Stop (not wired here): surface evidence against the session goal
 │   ├── validate-recommendation.sh # PreToolUse/AskUserQuestion (not wired here): route "(Recommended)" to the panel
@@ -222,7 +223,7 @@ Hooks are scripts that Claude Code runs at lifecycle events (session start, befo
 | `PostToolUse` | `Write\|Edit` | `test-quality-lint.sh` |
 | `PostToolUse` | `Bash` | `bash-audit-log.sh` |
 
-`ai-tell-guard.py`, `budget-governor.sh`, `done-hook.sh`, `validate-recommendation.sh` and `panel-advice-surface.sh` ship in `.claude/hooks/` but are not wired in this `settings.json`; see [Engineering Discipline](engineering-discipline.md).
+`ai-tell-guard.py`, `zsh-trap-guard.py`, `budget-governor.sh`, `done-hook.sh`, `validate-recommendation.sh` and `panel-advice-surface.sh` ship in `.claude/hooks/` but are not wired in this `settings.json`; see [Engineering Discipline](engineering-discipline.md).
 
 ### Plugins
 

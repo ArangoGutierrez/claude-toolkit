@@ -13,13 +13,13 @@ review.
 2. If any option label contains `(Recommended)` (and not
    `Panel-flagged`), the hook reads how long the user has been idle (see
    [Presence and background advice](#presence-and-background-advice)).
-   - **Present** (idle under `CLAUDE_PANEL_AWAY_AFTER` seconds), or
-     `CLAUDE_PANEL=advise`: the hook exits 0, so the question goes straight
-     to the user, and starts `panel advise` detached in the background.
+   - **Present** (idle under `CLAUDE_PANEL_AWAY_AFTER` seconds): the hook
+     exits 0, so the question goes straight to the user, and starts
+     `panel advise` detached in the background.
    - **Away**, or the idle time cannot be read: the hook writes the tool
      input to a session state file and exits 2 (block) with a stderr
      message instructing Claude to invoke this skill. This is the gating
-     path.
+     path, and `CLAUDE_PANEL=advise` takes it too.
 3. SKILL.md dispatches enabled panelists from `~/.claude/panel/config.yml`
    in parallel. For each panelist:
    - External backends (`nat-*`, `codex-cli`, `http-classifier`): run by
@@ -77,7 +77,7 @@ it per your configured failure mode.
 |----------|---------|--------|
 | `CLAUDE_PANEL` | `on` | Controls panel behavior. `on` (default) acts on the directive's `action`, so it takes the recommendation only on a reversible fork (see Stakes). `advise` never takes a recommendation for you: while you are present it behaves as `on` (background advice, trace `decision=advise`), and when the gating panel runs every voted verdict is re-asked with the panel's review attached. `off` bypasses the panel entirely (hook exits without dispatching). |
 | `CLAUDE_PANEL_TIMEOUT` | `90` | Per-panelist timeout (seconds). |
-| `CLAUDE_PANEL_AWAY_AFTER` | `600` | Seconds without input after which the user counts as away, so a marked question goes to the gating panel. Below it the question goes straight to the user and the panel runs as background advice. A non-numeric value falls back to 600; when the idle time cannot be read, the gating panel runs. Set `0` to gate every marked question, for unattended sessions. |
+| `CLAUDE_PANEL_AWAY_AFTER` | `600` | Seconds without input after which the user counts as away, so a marked question goes to the gating panel. Below it the question goes straight to the user and the panel runs as background advice. A non-numeric value falls back to 600; when the idle time cannot be read, the gating panel runs, except in a Linux desktop-app session (see [Presence](#presence-and-background-advice)). Set `0` to gate every marked question, for unattended sessions. |
 | `CLAUDE_PANEL_PROFILE` | unset | `solo` disables the `pe` and `qa` seats for one dispatch; `deep` enables them with quorum 3. |
 | `CLAUDE_PANEL_ADVICE_DIR` | `~/.claude/panel/advice` | Where the background advisor writes `<session>.json` (mode 0600, atomic) and its `.pending` marker. |
 | `CLAUDE_PANEL_ADVICE_WAIT` | `15` | Seconds `panel-advice-surface.sh` waits for pending advice after the user answers. Advice that arrives later is not shown, but its row is in `decisions.jsonl`. |
@@ -95,6 +95,10 @@ the user. The directive and each `decisions.jsonl` row carry `stakes`,
 `stakes_reason` (`tagged`, `untagged`, `keyword:<word>` or `no_question`)
 and `action`; the trace verdict detail starts with `action=<action>
 stakes=<level>`.
+
+Tag a fork `[reversible]` when undoing the choice later is cheap and nothing
+leaves the machine. Untagged forks fail safe: the panel still reviews them,
+but the user decides.
 
 ### Optional veto on HOLD auto-takes
 
@@ -165,7 +169,12 @@ The panel stands in for you while you are away. Presence is your idle time:
   as away.
 - **Linux:** inside tmux, the most recent `client_activity` among the
   session's attached clients; outside tmux, the access time of `$SSH_TTY`
-  (what `w` reports as idle).
+  (what `w` reports as idle). A session with neither that the Claude desktop
+  app started (`CLAUDE_CODE_ENTRYPOINT=claude-desktop`) has no terminal to
+  read, so the hook goes by the question. It gates a call only when every
+  question in it is marked and starts with `[reversible]`, because then the
+  panel may settle all of it. Every other call goes straight to you with
+  background advice, and so does every call under `CLAUDE_PANEL=advise`.
 
 Anything unreadable (no tool, garbled output, a time in the future) is
 `unknown`, and the gating panel runs.
@@ -191,7 +200,7 @@ seat needs a session to spawn it, so it counts as a missing verdict there.
 `panel-advice-surface.sh` never blocks. It waits only when a `.pending`
 marker shows an advisor is running, returns the advice as
 `additionalContext`, and the session mentions it in one line only when the
-panel dissents from the option you chose.
+panel dissents from the option you chose or reports a dead seat.
 
 ### One-off bypass
 
@@ -243,7 +252,7 @@ To reduce cost: `CLAUDE_PANEL=off` bypasses the panel entirely.
 .claude/
 ├── hooks/
 │   ├── validate-recommendation.sh       (PreToolUse hook; deploys to ~/.claude/hooks/)
-│   ├── validate-recommendation_test.sh  (hook tests; 33 cases)
+│   ├── validate-recommendation_test.sh  (hook tests)
 │   ├── panel-advice-surface.sh          (PostToolUse hook; surfaces background advice)
 │   └── panel-advice-surface_test.sh     (hook tests)
 └── skills/validate-recommendation/
@@ -255,11 +264,13 @@ To reduce cost: `CLAUDE_PANEL=off` bypasses the panel entirely.
     │   ├── dispatch.py           (one seat: nat-*, codex-cli or http-classifier)
     │   ├── run.py                (parallel external fan-out, one budget)
     │   ├── advise.py             (background, non-gating panel)
+    │   ├── health.py             (names a seat that keeps failing)
+    │   ├── check.py              (one harmless question to every external seat)
     │   ├── envfile.py            (loads ~/.claude/panel/env)
     │   ├── stakes.py             (stakes of a question; verdict-to-action table)
     │   ├── veto.py               (blinded HTTP-classifier veto on HOLD; score + apply)
     │   ├── cli.py                (CLI for manual debugging)
-    │   └── tests/                (pytest suite; 454 cases)
+    │   └── tests/                (pytest suite)
     ├── personas/                 (per-role persona files for config-driven dispatch)
     │   ├── da.md
     │   ├── pe.md
@@ -284,8 +295,9 @@ Expected: no failures. The interpreter needs `pytest`, `pyyaml`,
 `pydantic`, so without them the dispatch tests fail on import. Point `CLAUDE_PANEL_TRACE_LOG` at a
 scratch file, or some tests append verdict lines to the live trace log.
 `test_veto.py` binds local sockets, so a sandbox that denies them fails
-those tests. The suite covers the severity decision tree, stakes, the
-veto, the JSON aggregator, config parsing, dispatch routing, and CLI
+those tests. CI runs the same command from the checkout, with `PYTHONPATH` set
+to the checkout's `.claude`. The suite covers the severity decision tree,
+stakes, the veto, the JSON aggregator, config parsing, dispatch routing, and CLI
 wiring.
 
 ## E2E smoke test (post-install)
@@ -364,8 +376,21 @@ present, so the question went straight to you and an `event=advise_started`
 line follows; `decision=advise` is the same under `CLAUDE_PANEL=advise`;
 `decision=-` means the question carried no `(Recommended)` marker;
 `decision=unknown` means the idle time could not be read and the gating
-panel ran. The background advisor logs to `panel-advise.log` beside the
-trace log.
+panel ran. A desktop-app session on Linux adds a reason: `decision=unknown
+reason=desktop_reversible` was gated because the panel could settle it, and
+`reason=desktop` went straight to you. The background advisor logs to
+`panel-advise.log` beside the trace log.
+
+**The summary says "Dead seat".** That seat errored in each of its last 5
+decisions while the others kept the quorum. To ask every external seat one
+harmless question, disabled seats included:
+
+```bash
+cd ~/.claude/skills/validate-recommendation && \
+    PYTHONPATH="$HOME/.claude" "${CLAUDE_PANEL_PYTHON:-python3.12}" -m panel check-seats
+```
+
+It prints one line per seat and exits 1 when an enabled seat gave no answer.
 
 **Every recommendation hits the ERROR path.** Check which backends are
 enabled in `~/.claude/panel/config.yml`. For each `nat-*` backend,
@@ -447,8 +472,13 @@ directive on stdout. SKILL.md parses it via `jq`.
 /opt/homebrew/bin/python3.12 -m panel aggregate \
     --config ~/.claude/panel/config.yml \
     --verdicts-dir ~/.claude/panel/work/<session-id>/ \
-    --recommended-label "Option A (Recommended)"
+    --recommended-label "Option A (Recommended)" \
+    --question-file /path/to/question.json
 ```
+
+`--question-file` is the question payload that `build-prompt` also takes. The
+stakes come from it: without it the directive reports `stakes: high` with
+`stakes_reason: no_question`, so the user is always asked.
 
 ### JSON directive shape
 
@@ -457,6 +487,9 @@ directive on stdout. SKILL.md parses it via `jq`.
   "verdict": "HOLD | SOFT-DISSENT | HARD-DISSENT | ERROR",
   "summary": "<user-facing one-line, already sanitized>",
   "rationale_gate_passed": true | false | null,
+  "stakes": "reversible | high",
+  "stakes_reason": "tagged | untagged | keyword:<word> | no_question",
+  "action": "proceed | proceed_noted | ask_with_review | ask",
   "panelists": [
     {"id": "<panelist-id>", "role": "DA|PE|QA|...",
      "verdict": "HOLD|OVERTURN|ERROR",

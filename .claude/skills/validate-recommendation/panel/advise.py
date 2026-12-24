@@ -75,6 +75,7 @@ def advise(config_path: str, hook_input_path: str, workdir: str, output: str) ->
         directive = json.loads(aggregate(
             str(config_path), str(qdir), payload["recommended_label"],
             question_file=str(qfile), action_override="advisory",
+            session=str(hook_input.get("session_id") or "") or None,
         ))
         advice.append({
             "question": payload["question"],

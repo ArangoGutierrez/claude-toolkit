@@ -9,6 +9,7 @@ Subcommands shipped so far:
 - veto-score        (blinded HTTP-classifier veto signal for one question)
 - run               (parallel fan-out of every external seat, one budget)
 - advise            (background non-gating panel for a hook's questions)
+- check-seats       (one harmless question to every external seat)
 
 Subcommands planned for later phases:
 - record-userpick   (Phase 6)
@@ -192,6 +193,11 @@ def main(argv: list[str] | None = None) -> int:
     adv.add_argument("--workdir", required=True)
     adv.add_argument("--output", required=True, help="Advice file path")
 
+    chk = sub.add_parser(
+        "check-seats", help="Ask every external seat, disabled ones too, one harmless question",
+    )
+    chk.add_argument("--config", default=None)
+
     args = parser.parse_args(argv)
 
     if args.cmd == "aggregate":
@@ -272,7 +278,9 @@ def main(argv: list[str] | None = None) -> int:
     if args.cmd == "stats":
         from panel.stats import load_rows, panelist_dissent_rates, health_flags
         jsonl = args.jsonl or (Path.home() / ".claude" / "panel" / "decisions.jsonl")
-        rates = panelist_dissent_rates(load_rows(jsonl))
+        rows = load_rows(jsonl)
+        own = [r for r in rows if not r.get("source")]
+        rates = panelist_dissent_rates(own)
         flags = health_flags(rates, min_n=args.min_n)
         if not rates:
             print("no decisions recorded yet")
@@ -283,6 +291,8 @@ def main(argv: list[str] | None = None) -> int:
                 f"  {pid:<14} n={s['n']:<5} overturns={s['overturns']:<5} "
                 f"dissent-rate={s['dissent_rate'] * 100:5.1f}%  {flags[pid]}"
             )
+        if len(own) < len(rows):
+            print(f"  (left out {len(rows) - len(own)} decision(s) tagged with another source)")
         return 0
 
     if args.cmd == "veto-score":
@@ -294,6 +304,15 @@ def main(argv: list[str] | None = None) -> int:
         try:
             return advise(str(args.config or _default_config_path()), args.hook_input,
                           args.workdir, args.output)
+        except ConfigError as e:
+            print(f"CONFIG ERROR: {e}", file=sys.stderr)
+            return 1
+
+    if args.cmd == "check-seats":
+        from panel.config import ConfigError
+        from panel.check import check_seats
+        try:
+            return check_seats(str(args.config or _default_config_path()))
         except ConfigError as e:
             print(f"CONFIG ERROR: {e}", file=sys.stderr)
             return 1

@@ -18,7 +18,12 @@ set -o pipefail
 INPUT=$(cat)
 [ "$(echo "$INPUT" | jq -r '.tool_name // ""' 2>/dev/null)" = "AskUserQuestion" ] || exit 0
 
-SID="${CLAUDE_SESSION_ID:-$PPID}"
+# The same session key as validate-recommendation.sh, or the advice is missed.
+SID="${CLAUDE_SESSION_ID:-}"
+if [ -z "$SID" ]; then
+    SID=$(echo "$INPUT" | jq -r '.session_id // ""' 2>/dev/null)
+    [[ "$SID" =~ ^[A-Za-z0-9_-]+$ ]] || SID=$PPID
+fi
 DIR="${CLAUDE_PANEL_ADVICE_DIR:-$HOME/.claude/panel/advice}"
 PENDING="$DIR/$SID.pending"
 ADVICE="$DIR/$SID.json"
@@ -40,6 +45,6 @@ TEXT=$(jq -r '
 rm -f "$ADVICE"
 [ -n "$TEXT" ] || exit 0
 
-jq -n --arg ctx "Panel advice (ran in the background; the question was not held for it). $TEXT Mention this to the user in one line only if the panel dissents from the option they chose." \
+jq -n --arg ctx "Panel advice (ran in the background; the question was not held for it). $TEXT Mention this to the user in one line only if the panel dissents from the option they chose, or if it reports a dead seat." \
     '{hookSpecificOutput: {hookEventName: "PostToolUse", additionalContext: $ctx}}'
 exit 0

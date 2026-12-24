@@ -74,8 +74,8 @@ ALTERNATIVE: Option B — resty; third-party client with built-in retries
 ```
 
 The panelist overturned the recommendation and named a concrete alternative
-(`Option B`) — exactly the adversarial second opinion the panel exists to
-surface before a `(Recommended)` option is auto-accepted.
+(`Option B`), the adversarial second opinion the panel exists to surface
+before the session takes a `(Recommended)` option on its own.
 
 ## Privacy
 

@@ -77,8 +77,12 @@ class _Seat:
 
 
 def run(config_path: str | Path, question_file: str | Path, workdir: str | Path,
-        budget_seconds: float | None = None) -> tuple[Config, dict]:
-    """Fan out the external seats; return (config, {seat id: timing record})."""
+        budget_seconds: float | None = None,
+        include_disabled: bool = False) -> tuple[Config, dict]:
+    """Fan out the external seats; return (config, {seat id: timing record}).
+
+    include_disabled asks the disabled external seats too (`check-seats`).
+    """
     cfg = load_config(config_path)
     budget = float(budget_seconds or cfg.run.budget_seconds)
     work = Path(workdir).expanduser()
@@ -90,7 +94,7 @@ def run(config_path: str | Path, question_file: str | Path, workdir: str | Path,
     started = time.monotonic()
     running: list[_Seat] = []
     for p in cfg.panelists:
-        if not p.enabled or p.backend == "claude-subagent":
+        if p.backend == "claude-subagent" or not (p.enabled or include_disabled):
             continue
         prompt = work / f"{p.id}.prompt.txt"
         _write_private(prompt, build_prompt(p, payload))

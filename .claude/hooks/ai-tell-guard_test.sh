@@ -427,6 +427,61 @@ expect_block "test43 fresh-file-still-blocks" \
     "$(write_payload "$TMP/fresh.ts" "// $EMOJI new file")" \
     "emoji"
 
+# 44-47: the guard must never hold a tool call. Stock macOS has no `timeout`, so each
+# case runs under a python watchdog that prints the exit code, or HUNG.
+# timed <seconds> <open|closed stdin> <payload-file>
+timed() {
+    python3 - "$HOOK" "$1" "$2" "$3" <<'PY'
+import subprocess
+import sys
+
+hook, limit, stdin, path = sys.argv[1:]
+proc = subprocess.Popen([hook], stdin=subprocess.PIPE, stderr=subprocess.DEVNULL)
+with open(path, "rb") as handle:
+    data = handle.read()
+try:
+    if stdin == "closed":
+        proc.communicate(data, timeout=float(limit))
+    else:
+        proc.stdin.write(data)
+        proc.stdin.flush()
+        proc.wait(timeout=float(limit))
+    print(proc.returncode)
+except subprocess.TimeoutExpired:
+    proc.kill()
+    print("HUNG")
+PY
+}
+expect_timed() { # <name> <want> <seconds> <open|closed> <payload>
+    TOTAL=$((TOTAL + 1))
+    local got
+    printf '%s' "$5" > "$TMP/payload.json"
+    got=$(timed "$3" "$4" "$TMP/payload.json")
+    [ "$got" = "$2" ] || fail "$1" "expected $2 within $3s, got $got"
+}
+
+# 44-45: a target that is a FIFO has no lines on disk. Opening it waits for a writer.
+mkfifo "$TMP/pipe.md"
+expect_timed "test44 fifo-target-does-not-hang" 0 4 closed \
+    "$(write_payload "$TMP/pipe.md" "plain text")"
+expect_timed "test45 fifo-target-still-scanned" 2 4 closed \
+    "$(write_payload "$TMP/pipe.md" "a ${EMDASH} b")"
+
+# 46: 20000 fences that never close took 16 s when each one rescanned the rest of
+# the file. The tell on the last line proves the scan finished, not gave up.
+FENCES=$(python3 -c 'print("\\n".join("```a%d" % i for i in range(20000)))')
+expect_timed "test46 many-open-fences-scan-in-linear-time" 2 4 closed \
+    "$(write_payload "$TMP/fences.md" "${FENCES}\nlast ${EMDASH} line")"
+
+# 47: a stdin that is never closed ends at the guard's own deadline, as an allow.
+expect_timed "test47 open-stdin-ends-at-the-deadline" 0 9 open \
+    '{"tool_name":"Bash","tool_input":{"command":"ls"}}'
+
+# 48: a failed search must not hide a later fence that does close: the wide opener
+# has no closer, the narrower one after it does, so only the prose line counts.
+expect_allow "test48 narrower-fence-after-an-unclosed-wide-one" \
+    "$(write_payload "$F" "${FENCE}${FENCE}\nintro\n${FENCE}\nout ${EMDASH} put\n${FENCE}\ntail")"
+
 if [ "$FAILED" -ne 0 ]; then
     echo "FAILED ai-tell-guard_test: $FAILED failed assertions across $TOTAL cases"
     exit 1

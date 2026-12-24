@@ -174,11 +174,14 @@ check_has    "L: empty manifest still deploys other files" "generic-only.md" "$T
 seed_home() { # <home>: config, the runtime dirs to skip, 5 old backups, 1 other file
   local h="$1" i
   mkdir -p "$h/.claude/skills/s" "$h/.claude/projects/p" "$h/.claude/panel/.venv/lib" \
+           "$h/.claude/remote/bin" "$h/.claude/skills/remote" \
            "$h/.cursor/extensions/e" "$h/.cursor/mcp-servers/m" "$h/.cursor/ai-tracking" \
            "$h/.config/dotfiles-backup"
   echo keep > "$h/.claude/skills/s/SKILL.md"
   echo t    > "$h/.claude/projects/p/t.jsonl"
   echo v    > "$h/.claude/panel/.venv/lib/x.py"
+  echo b    > "$h/.claude/remote/bin/claude"
+  echo r    > "$h/.claude/skills/remote/SKILL.md"
   echo '{}' > "$h/.cursor/mcp.json"
   echo e    > "$h/.cursor/extensions/e/x"
   echo m    > "$h/.cursor/mcp-servers/m/x"
@@ -206,6 +209,8 @@ newest_listing "$TMP/bk1/home" "$TMP/bk1.tar"
 check_has   "BK: backup holds config" ".claude/skills/s/SKILL.md" "$TMP/bk1.tar"
 check_lacks "BK: backup skips transcripts" ".claude/projects" "$TMP/bk1.tar"
 check_lacks "BK: backup skips the panel venv" ".claude/panel/.venv" "$TMP/bk1.tar"
+check_lacks "BK: backup skips the desktop app's remote files" ".claude/remote" "$TMP/bk1.tar"
+check_has   "BK: backup keeps other folders named remote" ".claude/skills/remote/SKILL.md" "$TMP/bk1.tar"
 
 make_fixture bk2
 seed_home "$TMP/bk2/home"

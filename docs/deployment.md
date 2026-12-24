@@ -71,6 +71,7 @@ depending on scope flags). Pass `--force` to skip the backup step.
 
 The backup holds config only. `BACKUP_EXCLUDES` in `scripts/deploy.sh` leaves out
 session transcripts (`projects/`), virtualenvs, caches, shell snapshots, file history,
+the programs the Claude desktop app installs for sessions over ssh (`.claude/remote`),
 and Cursor's installed extensions, MCP server packages and `ai-tracking` data.
 
 After writing a backup, the deploy keeps the 10 newest `dotfiles-backup-*.tar.gz` files

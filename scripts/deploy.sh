@@ -63,6 +63,11 @@ BACKUP_EXCLUDES=(
   .cursor/extensions
   .cursor/mcp-servers
   .cursor/ai-tracking
+  # The Claude desktop app's own programs and run state for sessions over ssh;
+  # the app installs them again. About 1 GB uncompressed on one such machine on
+  # 2026-12-24, most of each backup there. Not a bare "remote": a skill may
+  # have that name.
+  .claude/remote
 )
 
 # Keep the newest BACKUP_KEEP backup tarballs; older ones are deleted once a new

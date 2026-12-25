@@ -482,6 +482,20 @@ check_has    "VH: an executable hook passes" "hooks/guard.sh (executable)" "$TMP
 check_absent "VH: a README in a hooks dir is not flagged" "README.md (not executable)" "$TMP/vh1.out"
 check_has    "VH: a README alone leaves the checks clean" "All checks passed." "$TMP/vh1.out"
 
+# A home can have no hooks folder and no JSON file, for example when an overlay
+# owns them and is not deployed yet. bash 3.2 (macOS) calls an empty array
+# unbound under set -u, which ended the check halfway. Only the missing summary
+# shows it: bash 3.2 hands the EXIT trap status 0, so the deploy still exits 0.
+make_fixture vh3
+make_overlay "$TMP/vh3/overlay"
+echo '{}' > "$TMP/vh3/overlay/.claude/policy-limits.json"
+git -C "$TMP/vh3/overlay" add .claude
+printf '%s\n' "$TMP/vh3/overlay" > "$TMP/vh3/repo/scripts/deploy-overlay.local"
+HOME="$TMP/vh3/home" bash "$TMP/vh3/repo/scripts/deploy.sh" --force --claude-only > "$TMP/vh3.out" 2>&1 || true
+check_eq  "VH: the home has no JSON file and no hooks folder" "" \
+  "$(cd "$TMP/vh3/home/.claude" && ls -d settings.json policy-limits.json remote-settings.json hooks 2>/dev/null || true)"
+check_has "VH: with nothing of either kind to check, the check still reaches its summary" "2 issue(s) found." "$TMP/vh3.out"
+
 make_fixture vh2
 add_hook_file vh2 guard.sh 644
 add_hook_file vh2 README.md 644

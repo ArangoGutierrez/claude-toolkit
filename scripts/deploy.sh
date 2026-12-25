@@ -604,7 +604,9 @@ verify() {
     hook_dirs+=("$HOME/.cursor/hooks")
   fi
 
-  for hdir in "${hook_dirs[@]}"; do
+  # Either list below can be empty, and bash 3.2 (macOS) calls an empty array
+  # unbound under set -u. The + form expands to nothing instead.
+  for hdir in ${hook_dirs[@]+"${hook_dirs[@]}"}; do
     while IFS= read -r -d '' hook; do
       if [[ -x "$hook" ]]; then
         echo "   OK   $hook (executable)"
@@ -628,7 +630,7 @@ verify() {
     done
   fi
 
-  for jf in "${json_files[@]}"; do
+  for jf in ${json_files[@]+"${json_files[@]}"}; do
     if python3 -c "import json,sys; json.load(open(sys.argv[1]))" "$jf" 2>/dev/null; then
       echo "   OK   $jf (valid JSON)"
     else

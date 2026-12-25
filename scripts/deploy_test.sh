@@ -18,6 +18,15 @@ check_absent() { # <desc> <fixed-string> <file>
   if grep -qF "$2" "$3"; then fail=$((fail+1)); echo "FAIL: $1 (present: $2)"; else pass=$((pass+1)); echo "PASS: $1"; fi
 }
 
+# rsync marks a new file with ">f" and plus signs: 7 from openrsync (macOS), 9
+# from GNU rsync. A fixed string could only ever match one of the two.
+check_sent() { # <desc> <path> <file>
+  if grep -qE "^>f[+]+ $2\$" "$3"; then pass=$((pass+1)); echo "PASS: $1"; else fail=$((fail+1)); echo "FAIL: $1 (not sent: $2)"; fi
+}
+check_not_sent() { # <desc> <path> <file>
+  if grep -qE "^>f[+]+ $2\$" "$3"; then fail=$((fail+1)); echo "FAIL: $1 (sent: $2)"; else pass=$((pass+1)); echo "PASS: $1"; fi
+}
+
 make_fixture() { # <name>; creates $TMP/<name>/{repo,home}; copies SUBJECT in
   local d="$TMP/$1"
   mkdir -p "$d/repo/scripts" "$d/repo/.claude/rules" "$d/repo/.claude/plugins" "$d/home/.claude"
@@ -62,7 +71,7 @@ make_overlay "$TMP/b/overlay"
 printf '%s\n' "$TMP/b/overlay" > "$TMP/b/repo/scripts/deploy-overlay.local"
 rc=$(run_deploy "$TMP/b" "$TMP/b.out")
 check_rc     "B: pointer exits 0" 0 "$rc"
-check_absent "B: overlay-owned CLAUDE.md excluded" ">f+++++++ CLAUDE.md" "$TMP/b.out"
+check_not_sent "B: overlay-owned CLAUDE.md excluded" "CLAUDE.md" "$TMP/b.out"
 check_absent "B: overlay-owned rules file excluded" "rules/learned-anti-patterns.md" "$TMP/b.out"
 check_has    "B: non-overlay file still transfers" "generic-only.md" "$TMP/b.out"
 check_has    "B: exclusion count reported" "overlay: excluding 2 overlay-owned paths" "$TMP/b.out"
@@ -136,7 +145,7 @@ write_deletions "$TMP/i/overlay" ".claude/CLAUDE.md"
 rc=$(run_deploy "$TMP/i" "$TMP/i.out")
 check_rc     "I: still-tracked entry exits 0" 0 "$rc"
 check_has    "I: still-tracked entry warns by name" "WARNING: overlay deletion manifest lists a still-tracked path: .claude/CLAUDE.md" "$TMP/i.out"
-check_absent "I: still-tracked entry stays excluded" ">f+++++++ CLAUDE.md" "$TMP/i.out"
+check_not_sent "I: still-tracked entry stays excluded" "CLAUDE.md" "$TMP/i.out"
 
 # ── Case J: entry outside .claude/ → fail-closed abort (no arbitrary excludes) ──
 make_fixture j
@@ -367,7 +376,7 @@ make_cursor_fixture cd2; make_overlay "$TMP/cd2/overlay"; point_at cd2 "$TMP/cd2
 write_deletions "$TMP/cd2/overlay" ".cursor/generic-only.md"
 rc=$(run_deploy "$TMP/cd2" "$TMP/cd2.out")
 check_rc  "CD: claude deploy with a .cursor deletion exits 0" 0 "$rc"
-check_has "CD: a .cursor entry does not exclude the .claude file of the same name" ">f+++++++ generic-only.md" "$TMP/cd2.out"
+check_sent "CD: a .cursor entry does not exclude the .claude file of the same name" "generic-only.md" "$TMP/cd2.out"
 
 make_cursor_fixture cd3; make_cursor_overlay "$TMP/cd3/overlay"; point_at cd3 "$TMP/cd3/overlay"
 write_deletions "$TMP/cd3/overlay" ".cursor/hooks.json"
@@ -729,6 +738,20 @@ check_rc     "VH: deploy with a hooks README exits 0" 0 "$rc"
 check_has    "VH: an executable hook passes" "hooks/guard.sh (executable)" "$TMP/vh1.out"
 check_absent "VH: a README in a hooks dir is not flagged" "README.md (not executable)" "$TMP/vh1.out"
 check_has    "VH: a README alone leaves the checks clean" "All checks passed." "$TMP/vh1.out"
+
+# A home can have no hooks folder and no JSON file, for example when an overlay
+# owns them and is not deployed yet. bash 3.2 (macOS) calls an empty array
+# unbound under set -u, which ended the check halfway. Only the missing summary
+# shows it: bash 3.2 hands the EXIT trap status 0, so the deploy still exits 0.
+make_fixture vh3
+make_overlay "$TMP/vh3/overlay"
+echo '{}' > "$TMP/vh3/overlay/.claude/policy-limits.json"
+git -C "$TMP/vh3/overlay" add .claude
+printf '%s\n' "$TMP/vh3/overlay" > "$TMP/vh3/repo/scripts/deploy-overlay.local"
+HOME="$TMP/vh3/home" bash "$TMP/vh3/repo/scripts/deploy.sh" --force --claude-only > "$TMP/vh3.out" 2>&1 || true
+check_eq  "VH: the home has no JSON file and no hooks folder" "" \
+  "$(cd "$TMP/vh3/home/.claude" && ls -d settings.json policy-limits.json remote-settings.json hooks 2>/dev/null || true)"
+check_has "VH: with nothing of either kind to check, the check still reaches its summary" "2 issue(s) found." "$TMP/vh3.out"
 
 make_fixture vh2
 add_hook_file vh2 guard.sh 644

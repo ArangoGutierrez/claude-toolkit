@@ -91,9 +91,14 @@ parsed=$(printf '%s\n' "$OUT" | grep -cE '(OK|UNHEALTHY|SKIP)$' || true)
 # stopped grading". A trailing `{` is required so a decision recorded with an
 # empty panelists array is not mistaken for a vote.
 #
+# Another tool can record its decisions in the same log, each tagged with a
+# "source". `panel stats` leaves those out, so neither count of the log may
+# hold them against the reader.
+#
 # -a, and `${x:-0}` at every use below: an empty capture would make `[` throw
 # and fall through to SKIP, quietly restoring the fail-open this guard closes.
-log_voters=$(grep -acE '"panelists"[[:space:]]*:[[:space:]]*\[[[:space:]]*\{' "$JSONL" || true)
+log_voters=$(grep -avE '"source"[[:space:]]*:[[:space:]]*"[^"]' "$JSONL" |
+  grep -acE '"panelists"[[:space:]]*:[[:space:]]*\[[[:space:]]*\{' || true)
 
 if [ "${rows:-0}" -eq 0 ]; then
   if [ "${log_voters:-0}" -gt 0 ]; then
@@ -148,7 +153,7 @@ with open(sys.argv[1], encoding="utf-8", errors="replace") as fh:
             row = json.loads(line)
         except Exception:
             continue
-        if isinstance(row, dict):
+        if isinstance(row, dict) and not row.get("source"):
             for p in row.get("panelists") or []:
                 if isinstance(p, dict) and p.get("id"):
                     n += 1

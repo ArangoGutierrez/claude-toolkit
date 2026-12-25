@@ -8,7 +8,7 @@ SCRIPT_DIR="$(cd "$(dirname "$0")" && pwd)"
 GOAL_BIN="$(cd "$SCRIPT_DIR/.." && pwd)/goal.sh"
 # Template under $TMPDIR: bare `mktemp -d` on macOS picks /var/folders, which
 # the Bash sandbox denies.
-TMP="$(mktemp -d "${TMPDIR:-/tmp}/goal-test.XXXXXX")"
+TMP="$(mktemp -d "${TMPDIR:-/tmp}/goal-test.XXXXXX")" || exit 1
 trap 'rm -rf "$TMP"' EXIT
 
 PASS=0

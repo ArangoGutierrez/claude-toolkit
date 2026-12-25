@@ -3,7 +3,7 @@
 set -o pipefail
 
 HOOK="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)/validate-recommendation.sh"
-TMP=$(mktemp -d "${TMPDIR:-/tmp}/hooktest.XXXXXX")
+TMP=$(mktemp -d "${TMPDIR:-/tmp}/hooktest.XXXXXX") || exit 1
 trap "rm -rf $TMP" EXIT
 
 # Isolate the trace log so tests don't pollute ~/.claude/debug/.

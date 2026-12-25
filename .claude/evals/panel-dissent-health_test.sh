@@ -330,13 +330,55 @@ run_case "10 lines carrying 30 votes, all healthy -> PASS" 0 \
   "EVAL panel-dissent-health: PASS — all 3 scored panelist(s) dissent inside the band (min-n=10)" \
   "$MULTI" 10 "$SUBJECT"
 
+# ---------------- cases 13-16: decisions another tool recorded in the log ---
+# Several tools can append to one log. A run with telemetry.source set tags its
+# decisions with it, and `panel stats` leaves the tagged ones out, so the eval
+# must not report them as votes the reader dropped.
+# $1 path, $2 count, $3 panelist id, $4 verdict, $5 source
+add_tagged() {
+  local path="$1" n="$2" pid="$3" verdict="$4" src="$5" i
+  for ((i = 0; i < n; i++)); do
+    printf '{"event":"decision","verdict":"HOLD","panelists":[{"id":"%s","role":"PE","verdict":"%s"}],"source":"%s"}\n' \
+      "$pid" "$verdict" "$src" >> "$path"
+  done
+}
+
+# An empty tag is no tag: the reader counts that vote, so the eval has to as well.
+TAGGED="$TMP/tagged.jsonl"
+add_votes  "$TAGGED" 3 pe HOLD
+add_votes  "$TAGGED" 2 pe OVERTURN
+add_tagged "$TAGGED" 1 pe OVERTURN ""
+add_tagged "$TAGGED" 4 pe HOLD codex
+run_case "6 own votes beside 4 tagged ones -> PASS" 0 \
+  "EVAL panel-dissent-health: PASS — all 1 scored panelist(s) dissent inside the band (min-n=6)" \
+  "$TAGGED" 6 "$SUBJECT"
+
+ONLY_TAGGED="$TMP/only-tagged.jsonl"
+add_tagged "$ONLY_TAGGED" 6 pe HOLD codex
+run_case "nothing but tagged decisions -> SKIP" 2 \
+  "EVAL panel-dissent-health: SKIP — no panelist votes recorded in $ONLY_TAGGED" \
+  "$ONLY_TAGGED" 6 "$SUBJECT"
+
+# Leaving tagged votes out must not open a gap: both broken readers from above
+# still have to be caught, and the count they are held to is own votes alone.
+run_case "fake tree, load_rows gutted, tagged votes in the log -> FAIL" 1 \
+  "EVAL panel-dissent-health: FAIL — the reader returned no panelist rows, but $TAGGED carries 6 line(s) of panelist votes; load_rows is broken (or every such line is malformed) and the metric is measuring nothing" \
+  "$TAGGED" 6 "" "$TREE_EVAL"
+
+TRUNC_TAGGED="$TMP/truncating-tagged.jsonl"
+command cp "$TRUNC" "$TRUNC_TAGGED"
+add_tagged "$TRUNC_TAGGED" 4 da OVERTURN codex
+run_case "fake tree, reader truncates, tagged votes in the log -> FAIL" 1 \
+  "EVAL panel-dissent-health: FAIL — the reader accounted for 25 vote(s) but $TRUNC_TAGGED carries 50; load_rows is dropping data and the metric is grading a subset" \
+  "$TRUNC_TAGGED" 25 "" "$TREE2_EVAL"
+
 # ----------------------------------------------------------------- verdict ---
-if [ "$cases" -ne 12 ]; then
-  echo "$NAME: FAIL — expected 12 cases, ran $cases"
+if [ "$cases" -ne 16 ]; then
+  echo "$NAME: FAIL — expected 16 cases, ran $cases"
   exit 1
 fi
 if [ "$fails" -eq 0 ]; then
-  echo "$NAME: PASS — $cases/$cases cases; the eval flips on both rails, passes inside the band, skips below min-n and on an absent or voteless log, resolves its subject from the script directory, and refuses to stay green when the reader returns nothing or only part of the log"
+  echo "$NAME: PASS — $cases/$cases cases; the eval flips on both rails, passes inside the band, skips below min-n and on an absent or voteless log, resolves its subject from the script directory, refuses to stay green when the reader returns nothing or only part of the log, and leaves out decisions another tool tagged"
   exit 0
 fi
 echo "$NAME: FAIL — $fails of $cases cases wrong"

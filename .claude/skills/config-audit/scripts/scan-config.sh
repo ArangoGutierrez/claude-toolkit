@@ -38,13 +38,19 @@ SECRET_RE="(api[_-]?key|secret|token|password|bearer)[\"' ]*[:=][\"' ]*[A-Za-z0-
 # find_config DIR PRED... — list files under DIR matching find predicate PRED,
 # pruning noise trees (huge, machine-managed, or archived) that are not live config.
 # -prune skips the whole subtree, unlike a post-hoc -not -path filter that still descends.
+# jobs/, cache/ and audit/ are harness data only at the scan ROOT (repo copies, a
+# vendored changelog, this skill's own reports); a nested dir with one of those names
+# is still config, and daemon/ stays scanned because its respawn flags are real
+# permission findings.
 find_config() {
-  local d="$1"; shift
+  local d="${1%/}"; shift
+  [ -n "$d" ] || d=/
   find "$d" \
     \( -type d \( -name .git -o -name node_modules -o -name plugins -o -name projects \
        -o -name tasks -o -name shell-snapshots -o -name telemetry -o -name archive \
        -o -name venv -o -name .venv -o -name site-packages -o -name __pycache__ \
        -o -name .tox -o -name handoffs -o -name teams \) -prune \) \
+    -o \( -type d \( -path "$d/jobs" -o -path "$d/cache" -o -path "$d/audit" \) -prune \) \
     -o \( -type f \( "$@" \) -print \)
 }
 

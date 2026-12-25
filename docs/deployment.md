@@ -49,9 +49,8 @@ roll back if needed.
 
 `~/.cursor/mcp.json` is merged, not copied: a server in the repo file replaces the live
 server of the same name, and a server only the live file has (one Cursor or another tool
-added) stays. With `--delete`, the repo file replaces the live one whole. An overlay repo
-that tracks `mcp.json` owns it, and the deploy leaves it alone; see
-[Overlay repos](#overlay-repos).
+added) stays, also with `--delete`. An overlay repo that tracks `mcp.json` owns it, and the
+deploy leaves it alone; see [Overlay repos](#overlay-repos).
 
 After the sync completes, the script runs a verification pass that checks:
 
@@ -73,11 +72,35 @@ The backup holds config only. `BACKUP_EXCLUDES` in `scripts/deploy.sh` leaves ou
 session transcripts (`projects/`), virtualenvs, caches, shell snapshots, file history,
 the programs the Claude desktop app installs for sessions over ssh (`.claude/remote`),
 and Cursor's installed extensions, MCP server packages and `ai-tracking` data.
-`--delete` leaves `.claude/remote` in place, since no backup holds a copy.
 
 After writing a backup, the deploy keeps the 10 newest `dotfiles-backup-*.tar.gz` files
 and deletes older ones. Set `DOTFILES_BACKUP_KEEP` to change the count, or to `0` to keep
 every backup. `--dry-run` lists the backups it would delete and deletes none.
+
+### Files dropped from the repo
+
+A deploy adds and replaces files, so a file dropped from this repo stays live. `--delete`
+removes it once the new files are in place, but only when its content is exactly a version
+this repo's git history holds, so nothing is lost with it. Folders left empty go too.
+
+This is not rsync's `--delete`, which removes whatever the source lacks. Most of
+`~/.claude/` never came from here: sessions, jobs, key files, your own skills and settings.
+
+A dropped file that must stay is listed with the reason, for example
+`KEEP .claude/rules/old.md: changed since this repo shipped it`:
+
+| Reason | Why it stays |
+|--------|--------------|
+| `changed since this repo shipped it` | Git does not hold this content |
+| `<file> still registers it` | `settings.json`, `settings.local.json` or Cursor's `hooks.json` names the hook. If `hooks.json` itself goes in this run, the hook goes in the next |
+| `reached through a symlink` | A folder on its path is a link, so the file may still ship under another name |
+| `this clone lacks its content` | Only the remote of a partial clone holds this version |
+
+Paths on the [exclude lists](#exclude-lists), and paths an [overlay repo](#overlay-repos)
+holds or declares deleted, are left alone without a line. Without the git history, in a
+downloaded archive for example, `--delete` aborts with exit code `4` before anything is
+written. A shallow clone knows only the versions since its cut-off, so files dropped before
+that stay.
 
 ### Flags
 
@@ -88,7 +111,7 @@ every backup. `--dry-run` lists the backups it would delete and deletes none.
 | `--claude-only` | Deploy only `.claude/` configuration |
 | `--cursor-only` | Deploy only `.cursor/` configuration |
 | `--no-plugins` | Skip `plugins/` directory from `.claude/` deployment |
-| `--delete` | Pass `--delete` to rsync (removes files in `~/` not in repo — use with caution) |
+| `--delete` | Also remove files this repo used to ship, if unchanged; see [Files dropped from the repo](#files-dropped-from-the-repo) |
 
 `--claude-only` and `--cursor-only` are mutually exclusive.
 
@@ -99,7 +122,7 @@ every backup. `--dry-run` lists the backups it would delete and deletes none.
 ./scripts/deploy.sh                # full deploy with backup
 ./scripts/deploy.sh --claude-only  # only update Claude Code config
 ./scripts/deploy.sh --force        # deploy without creating a backup
-./scripts/deploy.sh --delete       # sync exactly — remove live files absent from repo
+./scripts/deploy.sh --delete       # also remove what this repo no longer ships
 ```
 
 ### Overlay repos
@@ -107,7 +130,8 @@ every backup. `--dry-run` lists the backups it would delete and deletes none.
 Some people layer a second config repo — private, or team-specific — on top of this
 one. `deploy.sh` must not overwrite the files that repo owns. Point it at the overlay
 with `scripts/deploy-overlay.local`, a single line holding the overlay repo's absolute
-path. That file is machine-local and gitignored.
+path. That file is machine-local and gitignored, so a linked worktree has none: deploy from
+the checkout that holds it.
 
 Every `.claude/` and `.cursor/` path the overlay **tracks** is then excluded from the
 deploy of that tree, `--cursor-only` deploys included. With `--delete`, an excluded path

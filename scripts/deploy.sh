@@ -1,6 +1,9 @@
 #!/usr/bin/env bash
 set -euo pipefail
 
+# A git hook exports GIT_DIR and the like for its own repo; this script asks others.
+for var in $(git rev-parse --local-env-vars 2>/dev/null); do unset "$var"; done
+
 SCRIPT_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
 REPO_DIR="$(cd "$SCRIPT_DIR/.." && pwd)"
 
@@ -40,8 +43,7 @@ CLAUDE_EXCLUDES=(
   __pycache__/
   .pytest_cache/
   # The programs and run state the Claude desktop app keeps for sessions over
-  # ssh. The backup leaves them out, so --delete must not remove them. Anchored:
-  # a skill may be named "remote".
+  # ssh. Anchored: a skill may be named "remote".
   /remote/
 )
 
@@ -115,6 +117,7 @@ CURSOR_EXCLUDES=(
 # it means in a manifest at its root ($OVERLAY_DELETIONS_MANIFEST) — versioned
 # in the overlay beside the deletions it describes, never machine-local state.
 OVERLAY_DELETIONS_MANIFEST=".claude-deploy-deletions"
+OVERLAY_REPO=""                # the overlay's folder, once checked
 OVERLAY_EXCLUDE_FILE=""        # rsync patterns for .claude/
 OVERLAY_CURSOR_EXCLUDE_FILE="" # rsync patterns for .cursor/
 trap 'rm -f "${OVERLAY_EXCLUDE_FILE:-}" "${OVERLAY_CURSOR_EXCLUDE_FILE:-}"' EXIT
@@ -132,18 +135,20 @@ build_overlay_excludes() {
   # Line checks on $listing use [[ ]] patterns: macOS /bin/bash 3.2 writes a
   # here-string to a temp file, which a sandbox can refuse.
   local listing
-  listing="$(git -C "$overlay_repo" ls-files -- '.claude/*' '.cursor/*' 2>/dev/null)" || listing=""
+  listing="$(git -C "$overlay_repo" -c core.quotePath=false ls-files -- '.claude/*' '.cursor/*' 2>/dev/null)" || listing=""
   if [[ $'\n'"$listing" != *$'\n'.claude/* ]]; then
     echo "ERROR: overlay repo $overlay_repo: 'git ls-files .claude/*' failed or returned nothing; refusing to deploy over overlay-owned paths" >&2
     exit 4
   fi
+  OVERLAY_REPO="$overlay_repo"
   OVERLAY_EXCLUDE_FILE="$(mktemp "${TMPDIR:-/tmp}/deploy-overlay.XXXXXX")"
   OVERLAY_CURSOR_EXCLUDE_FILE="$(mktemp "${TMPDIR:-/tmp}/deploy-overlay-cursor.XXXXXX")"
   # Each tree gets its own list, anchored at that tree's transfer root (leading
   # /): an unanchored rsync pattern matches at ANY depth and would over-exclude
   # same-named deeper files (e.g. /rules/x.md must not shadow team/rules/x.md).
-  printf '%s\n' "$listing" | sed -n -e 's|^\.claude/|/|p' > "$OVERLAY_EXCLUDE_FILE"
-  printf '%s\n' "$listing" | sed -n -e 's|^\.cursor/|/|p' > "$OVERLAY_CURSOR_EXCLUDE_FILE"
+  # In the C locale: macOS sed stops at a name that is not UTF-8.
+  printf '%s\n' "$listing" | LC_ALL=C sed -n -e 's|^\.claude/|/|p' > "$OVERLAY_EXCLUDE_FILE"
+  printf '%s\n' "$listing" | LC_ALL=C sed -n -e 's|^\.cursor/|/|p' > "$OVERLAY_CURSOR_EXCLUDE_FILE"
   local n
   if ! $CURSOR_ONLY; then
     n="$(wc -l < "$OVERLAY_EXCLUDE_FILE" | tr -d ' ')"
@@ -217,7 +222,7 @@ Options:
   --claude-only    Deploy only .claude/
   --cursor-only    Deploy only .cursor/
   --no-plugins     Exclude plugins/ from .claude deployment
-  --delete         Pass --delete to rsync (remove files not in repo)
+  --delete         Also remove files this repo used to ship, if unchanged
   -h, --help       Show this help message
 EOF
   exit 0
@@ -242,15 +247,144 @@ if $CLAUDE_ONLY && $CURSOR_ONLY; then
   exit 1
 fi
 
+# --- Files this repo used to ship (--delete) ---
+# rsync runs without --delete, so a file dropped from the repo stays live. The
+# --delete option is not rsync's, which removes whatever the repo lacks: most of
+# ~/.claude is not from here (sessions, jobs, key files, your own skills). A
+# file goes only when this repo has dropped it and git still holds exactly its
+# content, so nothing is lost with it.
+DROPPED=""  # "<blob>TAB<path>" for each version of a file this repo no longer ships
+
+# Read what --delete judges by before anything is written. A path that git still
+# tracks ships, even while its file is missing from the checkout.
+load_dropped() {
+  $DELETE || return 0
+  local tracked
+  tracked="$(git -C "$REPO_DIR" -c core.quotePath=false ls-files -- .claude .cursor)" || tracked=""
+  if [[ -z "$tracked" ]] || ! DROPPED="$(
+    { printf '%s\n' "$tracked"
+      git -C "$REPO_DIR" -c core.quotePath=false log --relative --no-renames --format= --raw --no-abbrev -- .claude .cursor
+    } | LC_ALL=C awk -F'\t' '
+      !/^:/ { tracked[$0]; next }
+      !($2 in tracked) { split($1, f, " "); print f[3] "\t" $2; print f[4] "\t" $2 }' | LC_ALL=C sort -u)"; then
+    echo "ERROR: --delete needs the git history of $REPO_DIR" >&2
+    exit 4
+  fi
+}
+
+# deploys <tree>: true when this run deploys .claude or .cursor.
+deploys() { if [[ "$1" == .claude ]]; then ! $CURSOR_ONLY; else ! $CLAUDE_ONLY; fi; }
+
+# registered_in <file> <name>: true when the settings file mentions the name.
+# A text match, not a JSON walk: commands spell the folder as ~, $HOME or
+# /Users/..., and a false match only keeps a file.
+registered_in() {
+  local text
+  [[ -e "$1" ]] || return 1
+  text="$(tr -d '\\' < "$1")" || return 0  # bash 3.2 takes a second to do this itself
+  [[ "$text" == *"$2"* ]]
+}
+
+# keep_reason <path>: why a dropped live file must stay; nothing when it may go.
+keep_reason() {
+  local entry="$1" live="$HOME/$1" tree="${1%%/*}" root parent folder f name file blob
+  root="$(cd "$HOME/$tree" && pwd -P)"
+  parent="$(cd "$(dirname "$live")" && pwd -P)"
+  folder="$(dirname "$entry")"
+  # The link may lead to a file that still ships under its other name.
+  if [[ "$parent" != "$root${folder#"$tree"}" ]]; then echo "reached through a symlink"; return; fi
+  for f in .claude/settings.json .claude/settings.local.json .cursor/hooks.json; do
+    # A file of the entry's own tree may name it relative to that tree; Claude and
+    # Cursor have hooks of the same name, so the other tree's must name it in full.
+    if [[ "$f" == "$tree"/* ]]; then name="${entry#*/}"; else name="$entry"; fi
+    # In dry-run, judge by the hooks.json this deploy would put in place.
+    file="$HOME/$f"
+    if $DRY_RUN && deploys .cursor && [[ "$f" == .cursor/hooks.json && -e "$REPO_DIR/$f" ]] && ! overlay_owns_cursor /hooks.json; then file="$REPO_DIR/$f"; fi
+    if registered_in "$file" "$name"; then echo "$file still registers it"; return; fi
+  done
+  blob="$(git -C "$REPO_DIR" hash-object --no-filters -- "$live")"
+  if [[ $'\n'"$DROPPED"$'\n' != *$'\n'"$blob"$'\t'"$entry"$'\n'* ]]; then
+    echo "changed since this repo shipped it"
+  elif ! GIT_NO_LAZY_FETCH=1 git -C "$REPO_DIR" cat-file -e "$blob" 2>/dev/null; then
+    echo "this clone lacks its content"
+  fi
+}
+
+# remove_live <path> <reason>: say why the live file stays or, without a reason,
+# remove it and the folders that leaves empty. Fails when it should go and does not.
+remove_live() {
+  local entry="$1" why="$2" dir
+  if [[ -n "$why" ]]; then
+    echo "   KEEP $entry: $why"
+  elif $DRY_RUN; then
+    echo "   [dry-run] Would remove $entry"
+  else
+    /bin/rm -f -- "$HOME/$entry" || true
+    if [[ -e "$HOME/$entry" ]]; then
+      echo "   ERROR: could not remove $entry" >&2
+      return 1
+    fi
+    echo "   Removed $entry"
+    dir="$(dirname "$entry")"
+    while [[ "$dir" == */* ]] && rmdir "$HOME/$dir" 2>/dev/null; do dir="$(dirname "$dir")"; done
+  fi
+}
+
+# remove_dropped: remove the live files that this repo used to ship, or say why
+# they stay. Quiet about files that never shipped (the exclude list), still ship,
+# or belong to the overlay by now.
+remove_dropped() {
+  $DELETE || return 0
+  echo ">> Files this repo no longer ships (--delete)"
+  local tree entry box i failed=0 live=() why=()
+  box="$(mktemp -d "${TMPDIR:-/tmp}/deploy-dropped.XXXXXX")"
+  mkdir -p "$box/in/.claude" "$box/in/.cursor" "$box/out"
+  while IFS= read -r entry; do
+    [[ -f "$HOME/$entry" && ! -L "$HOME/$entry" && ! -e "$REPO_DIR/$entry" ]] || continue
+    # The exclude list has the overlay's files as patterns, and a[1].md is not
+    # the pattern for its own name.
+    [[ -n "$OVERLAY_REPO" && -e "$OVERLAY_REPO/$entry" ]] && continue
+    mkdir -p "$(dirname "$box/in/$entry")"
+    : > "$box/in/$entry"
+  done < <(printf '%s\n' "$DROPPED" | LC_ALL=C awk -F'\t' '!seen[$2]++ { print $2 }')
+  # rsync itself drops what the deploy leaves out, so those rules exist once.
+  for tree in .claude .cursor; do
+    deploys "$tree" || continue
+    set_exclude_args "$tree"
+    /usr/bin/rsync -r "${EXCLUDE_ARGS[@]}" "$box/in/$tree/" "$box/out/$tree/"
+  done
+  # Judge every file before any goes: when hooks.json is dropped too, the hooks it
+  # names stay for this run, as dry-run says.
+  while IFS= read -r entry; do
+    live+=("${entry#./}")
+    why+=("$(keep_reason "${entry#./}")")
+  done < <(cd "$box/out" && find . -type f | LC_ALL=C sort)
+  rm -rf "$box"
+  [[ ${#live[@]} -gt 0 ]] || echo "   nothing to remove"
+  for ((i = 0; i < ${#live[@]}; i++)); do
+    remove_live "${live[i]}" "${why[i]}" || failed=$((failed + 1))
+  done
+  [[ $failed -eq 0 ]] || exit 1
+}
+
 # --- Helpers ---
 
-build_rsync_excludes() {
-  local -n excludes_ref=$1
-  local args=()
-  for pattern in "${excludes_ref[@]}"; do
-    args+=(--exclude "$pattern")
-  done
-  printf '%s\n' "${args[@]}"
+# set_exclude_args <tree>: EXCLUDE_ARGS becomes what the deploy of .claude or
+# .cursor leaves out.
+EXCLUDE_ARGS=()
+set_exclude_args() {
+  local pattern
+  EXCLUDE_ARGS=()
+  if [[ "$1" == .claude ]]; then
+    for pattern in "${CLAUDE_EXCLUDES[@]}"; do EXCLUDE_ARGS+=(--exclude "$pattern"); done
+    if $NO_PLUGINS; then EXCLUDE_ARGS+=(--exclude "plugins/"); fi
+    if [[ -n "$OVERLAY_EXCLUDE_FILE" ]]; then EXCLUDE_ARGS+=(--exclude-from "$OVERLAY_EXCLUDE_FILE"); fi
+  else
+    for pattern in "${CURSOR_EXCLUDES[@]}"; do EXCLUDE_ARGS+=(--exclude "$pattern"); done
+    if [[ -n "$OVERLAY_CURSOR_EXCLUDE_FILE" ]]; then EXCLUDE_ARGS+=(--exclude-from "$OVERLAY_CURSOR_EXCLUDE_FILE"); fi
+    # Merged by merge_cursor_mcp, not copied.
+    EXCLUDE_ARGS+=(--exclude /mcp.json)
+  fi
 }
 
 run_rsync() {
@@ -261,9 +395,6 @@ run_rsync() {
   local rsync_args=(-av --itemize-changes)
   if $DRY_RUN; then
     rsync_args+=(--dry-run)
-  fi
-  if $DELETE; then
-    rsync_args+=(--delete)
   fi
   rsync_args+=("${extra_args[@]}")
   rsync_args+=("$src" "$dest")
@@ -373,18 +504,8 @@ deploy_claude() {
   fi
 
   echo ">> Deploying .claude/"
-  local exclude_args=()
-  for pattern in "${CLAUDE_EXCLUDES[@]}"; do
-    exclude_args+=(--exclude "$pattern")
-  done
-  if $NO_PLUGINS; then
-    exclude_args+=(--exclude "plugins/")
-  fi
-  if [[ -n "$OVERLAY_EXCLUDE_FILE" ]]; then
-    exclude_args+=(--exclude-from "$OVERLAY_EXCLUDE_FILE")
-  fi
-
-  run_rsync "$src" "$dest" "${exclude_args[@]}"
+  set_exclude_args .claude
+  run_rsync "$src" "$dest" "${EXCLUDE_ARGS[@]}"
 }
 
 deploy_cursor() {
@@ -397,30 +518,22 @@ deploy_cursor() {
   fi
 
   echo ">> Deploying .cursor/"
-  local exclude_args=()
-  for pattern in "${CURSOR_EXCLUDES[@]}"; do
-    exclude_args+=(--exclude "$pattern")
-  done
-  if [[ -n "$OVERLAY_CURSOR_EXCLUDE_FILE" ]]; then
-    exclude_args+=(--exclude-from "$OVERLAY_CURSOR_EXCLUDE_FILE")
-  fi
-  # mcp.json is merged below; --delete still copies the repo file whole.
-  $DELETE || exclude_args+=(--exclude /mcp.json)
-
-  run_rsync "$src" "$dest" "${exclude_args[@]}"
-  if overlay_owns_cursor_mcp; then
+  set_exclude_args .cursor
+  run_rsync "$src" "$dest" "${EXCLUDE_ARGS[@]}"
+  if overlay_owns_cursor /mcp.json; then
     # The merge lets a repo server replace the live one of the same name, so
     # merging here would override the overlay's server until it deploys again.
     echo "   mcp.json is overlay-owned; not merged"
-  elif ! $DELETE; then
+  else
     merge_cursor_mcp
   fi
 }
 
-# True when the overlay tracks .cursor/mcp.json or declares it deleted. Its
-# exclude pattern keeps rsync off the file; this keeps the merge off it too.
-overlay_owns_cursor_mcp() {
-  [[ -n "$OVERLAY_CURSOR_EXCLUDE_FILE" ]] && grep -qxF /mcp.json "$OVERLAY_CURSOR_EXCLUDE_FILE"
+# overlay_owns_cursor </path>: true when the overlay tracks that file of .cursor/
+# or declares it deleted. The exclude pattern keeps rsync off the file; this
+# keeps the mcp.json merge off it too.
+overlay_owns_cursor() {
+  [[ -n "$OVERLAY_CURSOR_EXCLUDE_FILE" ]] && grep -qxF -- "$1" "$OVERLAY_CURSOR_EXCLUDE_FILE"
 }
 
 # Cursor and other tools add servers to the live mcp.json, and a whole-file
@@ -539,6 +652,7 @@ if $DRY_RUN; then
 fi
 echo ""
 
+load_dropped
 do_backup
 build_overlay_excludes
 
@@ -548,6 +662,8 @@ fi
 if ! $CLAUDE_ONLY; then
   deploy_cursor
 fi
+# After the settings files are in place, so a hook they no longer name may go.
+remove_dropped
 
 if ! $DRY_RUN; then
   verify

@@ -30,7 +30,11 @@
 # and a bare trailing `mktemp`. A call carrying a template or -p is correct and
 # is not flagged, which is why the safe form is the documented remedy rather
 # than a blanket ban. Comment lines are skipped: the prose above names the bad
-# form on purpose, and so do several fixed files.
+# form on purpose, and so do several fixed files. Heredoc bodies are skipped
+# too (see SCAN_AWK): a test that feeds probe lines to its own scanner keeps
+# the bad form in a quoted heredoc, as data that never runs.
+#
+# Sibling harness: sandbox-safe-mktemp_test.sh (the runner excludes *_test.sh).
 set -uo pipefail
 
 NAME="sandbox-safe-mktemp"
@@ -59,16 +63,95 @@ fi
 
 # Argumentless mktemp: optional short flags, then the end of the command.
 # Covers $(mktemp), $(mktemp -d), `mktemp`, and a bare trailing `mktemp`.
+# shellcheck disable=SC2016  # a regex, not shell: nothing in it expands
 BARE_RE='(\$\(|`)[[:space:]]*mktemp([[:space:]]+-[a-zA-Z]+)*[[:space:]]*(\)|`)|(^|[;&|][[:space:]]*)mktemp([[:space:]]+-[a-zA-Z]+)*[[:space:]]*$'
 
+# Prints `<rel>:<line number>:<line>` for each code line matching BARE_RE.
+# Comment lines and heredoc bodies are not code. openers() lexes a code line
+# just far enough to find each `<<WORD` or `<<-WORD` opener: quoted strings,
+# comments, here-strings and arithmetic shifts (`(( a << b ))`) open nothing.
+# A here-string needs no rule of its own: its third `<` ends the word empty.
+# Bodies are then skipped up to their terminator line, with leading
+# tabs stripped for `<<-`, in opener order when one line opens several.
+# Fail closed: the body of a heredoc that never terminates is reported at the
+# end, so an opener the lexer misread cannot hide the rest of the file.
+# BARE_RE and the path come in through ENVIRON, not -v, which would rewrite the
+# regex's backslash escapes.
+# shellcheck disable=SC2016  # awk source, not shell: nothing in it expands
+SCAN_AWK='
+BEGIN {
+  Q = "\047"; nq = 0; head = 0; held = 0
+  re = ENVIRON["MKTEMP_BARE_RE"]; rel = ENVIRON["MKTEMP_REL"]
+}
+function openers(s,    i, n, c, w, j, strip, arith, prev) {
+  n = length(s); arith = 0
+  for (i = 1; i <= n; i++) {
+    c = substr(s, i, 1)
+    if (c == "\\") { i++; continue }
+    if (c == Q) {
+      j = index(substr(s, i + 1), Q)
+      if (j == 0) return
+      i += j; continue
+    }
+    if (c == "\"") {
+      for (i++; i <= n; i++) {
+        c = substr(s, i, 1)
+        if (c == "\\") i++
+        else if (c == "\"") break
+      }
+      if (i > n) return
+      continue
+    }
+    if (c == "#") {
+      prev = (i == 1) ? " " : substr(s, i - 1, 1)
+      if (index(" \t;&|(", prev)) return
+      continue
+    }
+    if (substr(s, i, 2) == "((") { arith++; i++; continue }
+    if (substr(s, i, 2) == "))" && arith > 0) { arith--; i++; continue }
+    if (substr(s, i, 2) != "<<" || arith > 0) continue
+    i += 2
+    strip = 0
+    if (substr(s, i, 1) == "-") { strip = 1; i++ }
+    while (i <= n && index(" \t", substr(s, i, 1))) i++
+    c = substr(s, i, 1); w = ""
+    if (c == Q || c == "\"") {
+      j = index(substr(s, i + 1), c)
+      if (j == 0) return
+      w = substr(s, i + 1, j - 1); i += j
+    } else {
+      if (c == "\\") i++
+      while (i <= n && !index(" \t|&;()<>\"" Q, substr(s, i, 1))) {
+        w = w substr(s, i, 1); i++
+      }
+      i--
+    }
+    if (w != "") { nq++; word[nq] = w; tabs[nq] = strip }
+  }
+}
+{
+  if (head < nq) {
+    line = $0
+    if (tabs[head + 1]) sub(/^\t+/, "", line)
+    if (line == word[head + 1]) { head++; held = 0; next }
+    if ($0 ~ re) hold[++held] = rel ":" FNR ":" $0
+    next
+  }
+  if ($0 ~ /^[[:space:]]*#/) next
+  if ($0 ~ re) print rel ":" FNR ":" $0
+  openers($0)
+}
+END { for (k = 1; k <= held; k++) print hold[k] }
+'
+
+# An awk that cannot read a file prints a site line, so a scan error is a FAIL
+# with a name, never a silent PASS.
 hits="$(
   find "${scan_dirs[@]}" -type f \( -name '*.sh' -o -name '*.bash' \) -print0 2>/dev/null \
   | while IFS= read -r -d '' f; do
-      grep -nE "$BARE_RE" "$f" 2>/dev/null \
-        | grep -vE '^[0-9]+:[[:space:]]*#' \
-        | while IFS= read -r line; do
-            printf '%s:%s\n' "${f#"$SUBJECT"/}" "$line"
-          done
+      rel="${f#"$SUBJECT"/}"
+      MKTEMP_BARE_RE="$BARE_RE" MKTEMP_REL="$rel" awk "$SCAN_AWK" "$f" \
+        || printf '%s:0:awk failed on this file, so it was not scanned\n' "$rel"
     done
 )"
 

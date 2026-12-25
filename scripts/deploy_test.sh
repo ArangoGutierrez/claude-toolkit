@@ -41,6 +41,8 @@ write_deletions() { # <overlay-dir> <line>...; writes the overlay's deletion man
   local o="$1"; shift
   printf '%s\n' "$@" > "$o/.claude-deploy-deletions"
 }
+g() { git -C "$1" -c user.name=t -c user.email=t@example.com -c commit.gpgsign=false -c core.hooksPath=/dev/null "${@:2}"; }
+commit_repo() { g "$TMP/$1/repo" init -q; g "$TMP/$1/repo" add -A; g "$TMP/$1/repo" commit -qm one; } # <case>; --delete reads the history
 run_deploy() { # <fixture-dir> <out-file> [extra args...]; returns deploy rc
   local d="$1" out="$2"; shift 2
   local rc=0
@@ -238,8 +240,8 @@ check_eq "BK: keep=0 deletes nothing" 6 "$(backups "$TMP/bk4/home" | wc -l | tr 
 
 # ── Case M: a Cursor deploy merges mcp.json instead of replacing it ──
 # Cursor and other tools add servers to the live file, and a whole-file copy
-# dropped them. The repo's servers win by name, live-only servers stay;
-# --delete keeps the old replace.
+# dropped them. The repo's servers win by name, live-only servers stay, with
+# --delete too.
 seed_mcp() { # <fixture-dir>: repo has a, b; live has b (stale), c
   mkdir -p "$1/repo/.cursor" "$1/home/.cursor"
   echo '{"mcpServers":{"a":{"command":"repo-a"},"b":{"command":"repo-b"}}}' > "$1/repo/.cursor/mcp.json"
@@ -252,10 +254,10 @@ rc=0; HOME="$TMP/m1/home" bash "$TMP/m1/repo/scripts/deploy.sh" --force --cursor
 check_rc "M: cursor deploy exits 0" 0 "$rc"
 check_eq "M: repo servers win by name, live-only servers stay" "a=repo-a b=repo-b c=https://live-c" "$(servers "$TMP/m1/home/.cursor/mcp.json")"
 
-make_fixture m2; seed_mcp "$TMP/m2"
+make_fixture m2; seed_mcp "$TMP/m2"; commit_repo m2
 rc=0; HOME="$TMP/m2/home" bash "$TMP/m2/repo/scripts/deploy.sh" --force --cursor-only --delete > "$TMP/m2.out" 2>&1 || rc=$?
 check_rc "M: --delete deploy exits 0" 0 "$rc"
-check_eq "M: --delete replaces the file with the repo copy" "a=repo-a b=repo-b" "$(servers "$TMP/m2/home/.cursor/mcp.json")"
+check_eq "M: --delete keeps live-only servers too" "a=repo-a b=repo-b c=https://live-c" "$(servers "$TMP/m2/home/.cursor/mcp.json")"
 
 make_fixture m3; seed_mcp "$TMP/m3"
 rc=0; HOME="$TMP/m3/home" bash "$TMP/m3/repo/scripts/deploy.sh" --force --cursor-only --dry-run > "$TMP/m3.out" 2>&1 || rc=$?
@@ -313,7 +315,7 @@ check_eq "CU: live overlay hooks.json survives" '{"from":"overlay"}' "$(live cu2
 check_eq "CU: live overlay hooks/format.sh survives" 'overlay format' "$(live cu2 hooks/format.sh)"
 check_eq "CU: toolkit-only Cursor file deploys" 'toolkit only' "$(live cu2 rules/toolkit-only.mdc)"
 
-make_cursor_fixture cu3; make_cursor_overlay "$TMP/cu3/overlay"; point_at cu3 "$TMP/cu3/overlay"
+make_cursor_fixture cu3; commit_repo cu3; make_cursor_overlay "$TMP/cu3/overlay"; point_at cu3 "$TMP/cu3/overlay"
 rc=0; HOME="$TMP/cu3/home" bash "$TMP/cu3/repo/scripts/deploy.sh" --force --cursor-only --delete > "$TMP/cu3.out" 2>&1 || rc=$?
 check_rc "CU: --delete cursor deploy with an overlay exits 0" 0 "$rc"
 check_eq "CU: --delete keeps an overlay-owned file the toolkit lacks" 'overlay only' "$(live cu3 hooks/overlay-only.sh)"
@@ -346,7 +348,7 @@ check_rc  "MO: cursor deploy with an overlay-owned mcp.json exits 0" 0 "$rc"
 check_eq  "MO: overlay-owned mcp.json is not merged" "b=live-b c=https://live-c" "$(servers "$TMP/mo1/home/.cursor/mcp.json")"
 check_has "MO: the skipped merge is reported" "mcp.json is overlay-owned; not merged" "$TMP/mo1.out"
 
-make_mcp_overlay mo2
+make_mcp_overlay mo2; commit_repo mo2
 rc=0; HOME="$TMP/mo2/home" bash "$TMP/mo2/repo/scripts/deploy.sh" --force --cursor-only --delete > "$TMP/mo2.out" 2>&1 || rc=$?
 check_rc "MO: --delete deploy with an overlay-owned mcp.json exits 0" 0 "$rc"
 check_eq "MO: --delete does not replace an overlay-owned mcp.json" "b=live-b c=https://live-c" "$(servers "$TMP/mo2/home/.cursor/mcp.json")"
@@ -373,21 +375,267 @@ rc=0; HOME="$TMP/cd3/home" bash "$TMP/cd3/repo/scripts/deploy.sh" --dry-run --fo
 check_rc  "CD: still-tracked .cursor entry exits 0" 0 "$rc"
 check_has "CD: still-tracked .cursor entry warns by name" "WARNING: overlay deletion manifest lists a still-tracked path: .cursor/hooks.json" "$TMP/cd3.out"
 
-# ── Case DL: --delete leaves the desktop app's remote files alone ──
-# ~/.claude/remote holds the programs and run state the Claude desktop app keeps
-# for sessions over ssh. No repo carries it and the backup leaves it out, so a
-# --delete would remove it for good. stale.md is the control: --delete works.
-there() { [ -e "$TMP/$1/home/.claude/$2" ] && echo yes || echo no; } # <case> <path under ~/.claude>
-make_fixture dl1
-mkdir -p "$TMP/dl1/repo/.claude/skills/remote" "$TMP/dl1/home/.claude/remote/ccd-cli"
-echo skill   > "$TMP/dl1/repo/.claude/skills/remote/SKILL.md"
-echo program > "$TMP/dl1/home/.claude/remote/ccd-cli/2.1.0"
-echo stale   > "$TMP/dl1/home/.claude/stale.md"
-rc=0; HOME="$TMP/dl1/home" bash "$TMP/dl1/repo/scripts/deploy.sh" --force --claude-only --delete > "$TMP/dl1.out" 2>&1 || rc=$?
-check_rc "DL: --delete exits 0" 0 "$rc"
-check_eq "DL: --delete removes a file the repo lacks" no "$(there dl1 stale.md)"
-check_eq "DL: --delete keeps the desktop app's remote files" yes "$(there dl1 remote/ccd-cli/2.1.0)"
-check_eq "DL: a skill named remote still deploys" yes "$(there dl1 skills/remote/SKILL.md)"
+# ── Case DL: --delete removes only what this repo itself used to ship ──
+# It used to be rsync's --delete, which removes whatever the repo lacks: on a
+# copy of a real ~/.claude (2026-12-25) that took 43 of 81 top-level entries,
+# among them Claude's sessions and jobs, a key file and any skill of the user's
+# own. Now a live file goes only when the repo has dropped it and git still
+# holds exactly that content.
+there() { if [ -e "$TMP/$1/home/$2" ] || [ -L "$TMP/$1/home/$2" ]; then echo yes; else echo no; fi; } # <case> <path under the home>
+drop_fixture() { # <case> [git-root]: a repo that shipped, then dropped, rules/old.md, hooks/old.sh, skills/gone/* and .cursor/hooks/old.sh; the live home has them all
+  local d="$TMP/$1"
+  make_fixture "$1"
+  mkdir -p "$d/repo/.claude/hooks" "$d/repo/.claude/skills/gone/lib" "$d/repo/.cursor/hooks"
+  echo first  > "$d/repo/.claude/rules/old.md"; echo hook > "$d/repo/.claude/hooks/old.sh"
+  echo skill  > "$d/repo/.claude/skills/gone/SKILL.md"; echo lib > "$d/repo/.claude/skills/gone/lib/a.py"
+  echo cursor > "$d/repo/.cursor/hooks/old.sh"
+  echo '{"hooks":{"stop":[{"command":"./hooks/old.sh"}]}}' > "$d/repo/.cursor/hooks.json"
+  g "${2:-$d/repo}" init -q; g "$d/repo" add -A .; g "$d/repo" commit -qm one
+  echo second > "$d/repo/.claude/rules/old.md"; g "$d/repo" commit -qam two
+  command cp -R "$d/repo/.claude" "$d/repo/.cursor" "$d/home/"
+  g "$d/repo" rm -q -r .claude/rules/old.md .claude/hooks/old.sh .claude/skills/gone .cursor/hooks/old.sh
+  echo '{"hooks":{}}' > "$d/repo/.cursor/hooks.json"
+  g "$d/repo" commit -qam three
+}
+also_dropped() { # <case> <path>...: shipped and dropped too, live with its own path as content
+  local d="$TMP/$1" p; shift
+  for p in "$@"; do
+    mkdir -p "$(dirname "$d/repo/$p")" "$(dirname "$d/home/$p")"
+    echo "$p" > "$d/repo/$p"; echo "$p" > "$d/home/$p"
+  done
+  g "$d/repo" add -f -A .; g "$d/repo" commit -qm more; g "$d/repo" rm -q "$@"; g "$d/repo" commit -qm 'dropped too'
+}
+skip_backup=--force
+drop_run() { # <case> [args...]: deploy --delete, with a backup if skip_backup is empty; prints rc
+  local c="$1" rc=0; shift
+  HOME="$TMP/$c/home" bash "$TMP/$c/repo/scripts/deploy.sh" $skip_backup --delete "$@" > "$TMP/$c.out" 2>&1 || rc=$?
+  echo "$rc"
+}
+dry_and_real() { # <case> [args...]: "same" when dry-run and the real run after it name the same files and reasons
+  local c="$1"
+  drop_run "$@" --dry-run > /dev/null
+  sed -n -e 's/^   \[dry-run\] Would remove /   Removed /p' -e '/^   KEEP /p' "$TMP/$c.out" > "$TMP/$c.dry"
+  drop_run "$@" > /dev/null
+  sed -n -e '/^   Removed /p' -e '/^   KEEP /p' "$TMP/$c.out" > "$TMP/$c.real"
+  diff "$TMP/$c.dry" "$TMP/$c.real" && echo same
+}
+
+drop_fixture dl1
+h="$TMP/dl1/home/.claude"
+mkdir -p "$h/sessions" "$h/jobs/1" "$h/panel" "$h/remote/ccd-cli" "$h/skills/mine" "$h/agents"
+for f in sessions/s.json jobs/1/state.json panel/env remote/ccd-cli/2.1.0 skills/mine/SKILL.md agents/mine.md settings.json; do echo own > "$h/$f"; done
+mkdir "$TMP/dl1/tmp"
+rc=$(TMPDIR="$TMP/dl1/tmp" drop_run dl1 --claude-only)
+check_rc  "DL: --delete exits 0" 0 "$rc"
+check_eq  "DL: no temporary file or folder is left behind" "" "$(find "$TMP/dl1/tmp" -name 'deploy-*')"
+check_eq  "DL: a file the repo dropped is removed" no "$(there dl1 .claude/rules/old.md)"
+check_eq  "DL: a hook the repo dropped is removed" no "$(there dl1 .claude/hooks/old.sh)"
+check_eq  "DL: a skill the repo dropped goes with its folders" no "$(there dl1 .claude/skills/gone)"
+check_has "DL: each removal is listed" "Removed .claude/rules/old.md" "$TMP/dl1.out"
+check_absent "DL: files that still ship are not listed" "KEEP" "$TMP/dl1.out"
+check_eq  "DL: --claude-only leaves .cursor alone" yes "$(there dl1 .cursor/hooks/old.sh)"
+for f in sessions/s.json jobs/1/state.json panel/env remote/ccd-cli/2.1.0 skills/mine/SKILL.md agents/mine.md settings.json CLAUDE.md; do
+  check_eq "DL: --delete keeps $f" yes "$(there dl1 ".claude/$f")"
+done
+
+# An older version of the file is still something git holds.
+drop_fixture dl2; echo first > "$TMP/dl2/home/.claude/rules/old.md"
+rc=$(skip_backup=; drop_run dl2)
+check_eq  "DL: an older shipped version is removed too" no "$(there dl2 .claude/rules/old.md)"
+newest_listing "$TMP/dl2/home" "$TMP/dl2.tar"
+check_has "DL: and is in the backup made before" ".claude/rules/old.md" "$TMP/dl2.tar"
+
+# So is one that only a merge made, out of a change on each side.
+drop_fixture dl14; r="$TMP/dl14/repo"
+f="$r/.claude/rules/both.md"; mkdir -p "$(dirname "$f")"
+printf '%s\n' top 1 2 3 4 5 6 end > "$f"; g "$r" add -A; g "$r" commit -qm base
+g "$r" checkout -q -b side; printf '%s\n' TOP 1 2 3 4 5 6 end > "$f"; g "$r" commit -qam side
+g "$r" checkout -q -; printf '%s\n' top 1 2 3 4 5 6 END > "$f"; g "$r" commit -qam main
+g "$r" merge -q --no-edit side; command cp -f "$f" "$TMP/dl14/home/.claude/rules/both.md"
+g "$r" rm -q .claude/rules/both.md; g "$r" commit -qm dropped
+check_eq  "DL: control, the live file is the merged one" "TOP END" "$(sed -n '1p;$p' "$TMP/dl14/home/.claude/rules/both.md" | tr '\n' ' ' | sed 's/ $//')"
+rc=$(drop_run dl14)
+check_eq  "DL: a version made by a merge is removed too" no "$(there dl14 .claude/rules/both.md)"
+
+# Content git does not hold stays, whoever wrote it.
+drop_fixture dl3; echo "my own notes" >> "$TMP/dl3/home/.claude/rules/old.md"
+rc=$(drop_run dl3)
+check_rc  "DL: a changed file does not fail the deploy" 0 "$rc"
+check_eq  "DL: a file changed since it was shipped stays" yes "$(there dl3 .claude/rules/old.md)"
+check_has "DL: and the reason is given" "KEEP .claude/rules/old.md: changed since this repo shipped it" "$TMP/dl3.out"
+
+# Git must hold exactly these bytes, under this path, in this clone.
+drop_fixture dl15; r="$TMP/dl15/repo"; h="$TMP/dl15/home/.claude"
+echo hook > "$h/rules/old.md"
+g "$r" config core.autocrlf input; printf 'skill\r\n' > "$h/skills/gone/SKILL.md"
+b="$(git hash-object --no-filters "$h/skills/gone/lib/a.py")"; rm -f "$r/.git/objects/${b:0:2}/${b:2}"
+rc=$(drop_run dl15)
+check_rc  "DL: a version missing from the clone does not fail the deploy" 0 "$rc"
+check_eq  "DL: a file with the content of another dropped file stays" yes "$(there dl15 .claude/rules/old.md)"
+check_eq  "DL: a file that differs only in its line ends stays" yes "$(there dl15 .claude/skills/gone/SKILL.md)"
+check_eq  "DL: a file whose content this clone lacks stays" yes "$(there dl15 .claude/skills/gone/lib/a.py)"
+check_has "DL: and the reason is given" "KEEP .claude/skills/gone/lib/a.py: this clone lacks its content" "$TMP/dl15.out"
+check_eq  "DL: control, the other dropped file goes" no "$(there dl15 .claude/hooks/old.sh)"
+
+# The repo's new hooks.json no longer names the Cursor hook, the live one still
+# does: the deploy replaces it first, so dry-run must predict the removal.
+drop_fixture dl4
+rc=$(drop_run dl4 --dry-run)
+check_rc  "DL: dry-run exits 0" 0 "$rc"
+check_eq  "DL: dry-run removes nothing" "yes yes" "$(there dl4 .claude/rules/old.md) $(there dl4 .cursor/hooks/old.sh)"
+check_has "DL: dry-run names what it would remove" "Would remove .claude/rules/old.md" "$TMP/dl4.out"
+check_has "DL: dry-run judges by the hooks.json it would deploy" "Would remove .cursor/hooks/old.sh" "$TMP/dl4.out"
+rc=$(drop_run dl4)
+check_eq  "DL: and the real run agrees" no "$(there dl4 .cursor/hooks/old.sh)"
+# A --claude-only run leaves the live hooks.json as it is.
+drop_fixture dl16
+echo '{"hooks":{"stop":[{"command":"~/.claude/hooks/old.sh"}]}}' > "$TMP/dl16/home/.cursor/hooks.json"
+rc=$(drop_run dl16 --claude-only --dry-run)
+check_has "DL: dry-run judges by the hooks.json that stays live" "KEEP .claude/hooks/old.sh: $TMP/dl16/home/.cursor/hooks.json still registers it" "$TMP/dl16.out"
+rc=$(drop_run dl16 --claude-only)
+check_eq  "DL: and the real run agrees" yes "$(there dl16 .claude/hooks/old.sh)"
+
+# The repo dropped hooks.json together with the hook it names. Dry-run sees it
+# still there, so the real run must judge every file before it removes any.
+drop_fixture dl21; r="$TMP/dl21/repo"
+echo '{"hooks":{"stop":[{"command":"./hooks/old.sh"}]}}' | tee "$r/.cursor/hooks.json" > "$TMP/dl21/home/.cursor/hooks.json"
+g "$r" commit -qam named; g "$r" rm -q .cursor/hooks.json; g "$r" commit -qm 'dropped too'
+check_eq  "DL: dry-run and the real run agree when hooks.json is dropped too" same "$(dry_and_real dl21)"
+check_eq  "DL: hooks.json goes, the hook it named stays for now" "no yes" "$(there dl21 .cursor/hooks.json) $(there dl21 .cursor/hooks/old.sh)"
+rc=$(drop_run dl21)
+check_eq  "DL: and goes with the next run" no "$(there dl21 .cursor/hooks/old.sh)"
+
+drop_fixture dl5
+rc=0; HOME="$TMP/dl5/home" bash "$TMP/dl5/repo/scripts/deploy.sh" --force > "$TMP/dl5.out" 2>&1 || rc=$?
+check_eq  "DL: without --delete a dropped file stays" "0 yes" "$rc $(there dl5 .claude/rules/old.md)"
+check_absent "DL: and the step is not mentioned" "no longer ships" "$TMP/dl5.out"
+
+# Still in use: named by a settings file the deploy does not replace.
+drop_fixture dl6
+echo '{"hooks":{"Stop":[{"hooks":[{"command":"~\/.claude\/hooks\/old.sh"}]}]}}' > "$TMP/dl6/home/.claude/settings.json"
+rc=$(drop_run dl6)
+check_eq  "DL: a hook a settings file registers stays" yes "$(there dl6 .claude/hooks/old.sh)"
+check_has "DL: and the reason is given" "KEEP .claude/hooks/old.sh: $TMP/dl6/home/.claude/settings.json still registers it" "$TMP/dl6.out"
+check_eq  "DL: Claude's settings say nothing about Cursor's hook of that name" no "$(there dl6 .cursor/hooks/old.sh)"
+
+# The repo once tracked files that belong to Claude. The deploy never ships
+# them, so --delete does not take them either, however old their content is.
+drop_fixture dl7
+also_dropped dl7 .claude/plans/p.md .claude/history.jsonl
+rc=$(drop_run dl7)
+check_eq  "DL: a path the deploy leaves out is never removed" "yes yes" "$(there dl7 .claude/plans/p.md) $(there dl7 .claude/history.jsonl)"
+check_eq  "DL: control, the rest of that repo's dropped files go" no "$(there dl7 .claude/rules/old.md)"
+
+# A copy that is in the repo folder but not in git still ships.
+drop_fixture dl8; echo second > "$TMP/dl8/repo/.claude/rules/old.md"
+rc=$(drop_run dl8)
+check_eq  "DL: a dropped file that lies in the repo folder again stays" yes "$(there dl8 .claude/rules/old.md)"
+# And one that is in git but missing from the repo folder is not dropped.
+drop_fixture dl17; command cp -f "$TMP/dl17/repo/.claude/CLAUDE.md" "$TMP/dl17/home/.claude/"; rm "$TMP/dl17/repo/.claude/CLAUDE.md"
+rc=$(drop_run dl17)
+check_eq  "DL: a file that git tracks but the repo folder lacks stays" yes "$(there dl17 .claude/CLAUDE.md)"
+
+# Odd names: not ASCII, a folder that looks like an option, and one that is not
+# even UTF-8 (in the history only, macOS cannot have such a file).
+drop_fixture dl18; r="$TMP/dl18/repo"; bad="$(printf '.claude/!\351.md')"
+also_dropped dl18 .claude/rules/café.md .claude/-dash/a.md .claude/plugins/p.json
+g "$r" update-index --add --cacheinfo "100644,$(g "$r" rev-parse HEAD:.claude/CLAUDE.md),$bad"; g "$r" commit -qm bad
+g "$r" rm -q --cached "$bad"; g "$r" commit -qm 'dropped too'
+rc=$(LC_ALL=C.UTF-8 drop_run dl18 --no-plugins)
+check_rc  "DL: odd names do not fail the deploy" 0 "$rc"
+check_eq  "DL: dropped files with odd names are removed" "no no" "$(there dl18 .claude/rules/café.md) $(there dl18 .claude/-dash/a.md)"
+check_eq  "DL: --no-plugins leaves plugins/ alone" yes "$(there dl18 .claude/plugins/p.json)"
+rc=$(drop_run dl18)
+check_eq  "DL: control, without it the dropped plugin file goes" no "$(there dl18 .claude/plugins/p.json)"
+
+drop_fixture dl19 "$TMP/dl19"
+rc=$(drop_run dl19)
+check_eq  "DL: a repo that is a folder of a bigger one has its history too" no "$(there dl19 .claude/rules/old.md)"
+
+# A git hook that runs the deploy exports GIT_DIR for its own repo.
+drop_fixture dl22; o="$TMP/dl22/other"; mkdir -p "$o/.claude"
+echo mine | tee "$o/.claude/mine.md" > "$TMP/dl22/home/.claude/mine.md"
+echo x > "$o/.claude/x.md"; g "$o" init -q; g "$o" add -A; g "$o" commit -qm one; g "$o" rm -q .claude/mine.md; g "$o" commit -qm two
+rc=$(GIT_DIR="$o/.git" drop_run dl22)
+check_eq  "DL: with GIT_DIR set, a file that another repo dropped stays" yes "$(there dl22 .claude/mine.md)"
+check_eq  "DL: and this repo's dropped files go" no "$(there dl22 .claude/rules/old.md)"
+
+# A partial clone does not fetch old versions to judge by them.
+missing() { g "$1" rev-list --objects --all --missing=print | grep -c '^?'; } # <repo>: how many objects the clone lacks
+drop_fixture dl23; mv "$TMP/dl23/repo" "$TMP/dl23/origin"; g "$TMP/dl23/origin" config uploadpack.allowFilter true
+git clone -q --filter=blob:none "file://$TMP/dl23/origin" "$TMP/dl23/repo"
+before="$(missing "$TMP/dl23/repo")"
+check_eq  "DL: control, the partial clone lacks old versions" yes "$([ "$before" -gt 0 ] && echo yes)"
+check_eq  "DL: dry-run and the real run agree in a partial clone" same "$(dry_and_real dl23)"
+check_has "DL: a file whose versions it lacks stays" "KEEP .claude/rules/old.md: this clone lacks its content" "$TMP/dl23.out"
+check_eq  "DL: and nothing was fetched" "$before" "$(missing "$TMP/dl23/repo")"
+
+# Links are not followed. The repo renamed a skill, and the old name lives on
+# as a link to the new one.
+drop_fixture dl9
+mkdir -p "$TMP/dl9/repo/.claude/skills/new"; echo skill > "$TMP/dl9/repo/.claude/skills/new/SKILL.md"
+g "$TMP/dl9/repo" add -A; g "$TMP/dl9/repo" commit -qm renamed
+rm -r "$TMP/dl9/home/.claude/skills/gone"; ln -s new "$TMP/dl9/home/.claude/skills/gone"
+mv "$TMP/dl9/home/.claude/rules/old.md" "$TMP/dl9/old.md"; ln -s "$TMP/dl9/old.md" "$TMP/dl9/home/.claude/rules/old.md"
+rc=$(drop_run dl9)
+check_eq  "DL: a symlink stays" yes "$(there dl9 .claude/rules/old.md)"
+check_eq  "DL: a file that ships under its new name stays" yes "$(there dl9 .claude/skills/new/SKILL.md)"
+check_has "DL: and the reason is given" "KEEP .claude/skills/gone/SKILL.md: reached through a symlink" "$TMP/dl9.out"
+
+# What the overlay owns or declares deleted is the overlay's to remove. Its
+# hooks.json stays live, so dry-run judges by that one.
+drop_fixture dl10
+make_overlay "$TMP/dl10/overlay"; echo second > "$TMP/dl10/overlay/.claude/rules/old.md"
+mkdir -p "$TMP/dl10/overlay/.cursor"; command cp -f "$TMP/dl10/home/.cursor/hooks.json" "$TMP/dl10/overlay/.cursor/hooks.json"
+g "$TMP/dl10/overlay" add -A; write_deletions "$TMP/dl10/overlay" .claude/hooks/old.sh; point_at dl10 "$TMP/dl10/overlay"
+rc=$(drop_run dl10 --dry-run)
+check_has "DL: dry-run keeps a hook the overlay's hooks.json registers" "KEEP .cursor/hooks/old.sh: $TMP/dl10/home/.cursor/hooks.json still registers it" "$TMP/dl10.out"
+rc=$(drop_run dl10)
+check_rc  "DL: --delete with an overlay exits 0" 0 "$rc"
+check_eq  "DL: a file the overlay owns by now stays" yes "$(there dl10 .claude/rules/old.md)"
+check_eq  "DL: a file the overlay declares deleted is left to its deploy" yes "$(there dl10 .claude/hooks/old.sh)"
+check_eq  "DL: a hook the overlay's hooks.json registers stays" yes "$(there dl10 .cursor/hooks/old.sh)"
+check_eq  "DL: control, the other dropped files go" no "$(there dl10 .claude/skills/gone)"
+# Whatever the overlay's file is called, it stays and is not overwritten.
+drop_fixture dl20; o="$TMP/dl20/overlay"; make_overlay "$o"; point_at dl20 "$o"
+also_dropped dl20 .claude/rules/café.md '.claude/rules/a[1].md'
+command cp -f "$TMP/dl20/home/.claude/rules/café.md" "$TMP/dl20/home/.claude/rules/a[1].md" "$o/.claude/rules/"
+echo new > "$TMP/dl20/repo/.claude/rules/é.md"; echo overlay | tee "$o/.claude/rules/é.md" > "$TMP/dl20/home/.claude/rules/é.md"; g "$o" add -A
+rc=$(drop_run dl20)
+check_eq  "DL: overlay files with odd names stay" "yes yes" "$(there dl20 .claude/rules/café.md) $(there dl20 '.claude/rules/a[1].md')"
+check_eq  "DL: and an overlay file with a non-ASCII name is not overwritten" overlay "$(cat "$TMP/dl20/home/.claude/rules/é.md")"
+
+# One that is not even UTF-8 (in the index only, macOS cannot have such a file)
+# must not stop the deploy, with or without --delete.
+drop_fixture dl24; o="$TMP/dl24/overlay"; make_overlay "$o"; point_at dl24 "$o"
+echo new > "$TMP/dl24/repo/.claude/rules/new.md"
+g "$o" update-index --add --cacheinfo "100644,$(g "$o" hash-object -w "$TMP/dl24/repo/.claude/rules/new.md"),$(printf '.claude/!\351.md')"
+rc=0; LC_ALL=en_US.UTF-8 HOME="$TMP/dl24/home" bash "$TMP/dl24/repo/scripts/deploy.sh" --force > "$TMP/dl24.out" 2>&1 || rc=$?
+check_eq  "DL: an overlay name that is not UTF-8 does not stop a deploy" "0 yes" "$rc $(there dl24 .claude/rules/new.md)"
+
+drop_fixture dl11; echo own > "$TMP/dl11/home/.cursor/hooks/mine.sh"
+rc=$(drop_run dl11 --cursor-only)
+check_rc  "DL: --cursor-only --delete exits 0" 0 "$rc"
+check_eq  "DL: it removes the dropped Cursor hook only" "no yes yes" "$(there dl11 .cursor/hooks/old.sh) $(there dl11 .cursor/hooks/mine.sh) $(there dl11 .claude/rules/old.md)"
+
+# A removal that fails is an error, not a silent leftover.
+drop_fixture dl13; chmod 555 "$TMP/dl13/home/.claude/hooks"
+rc=$(drop_run dl13); chmod 755 "$TMP/dl13/home/.claude/hooks"
+check_rc  "DL: a file that cannot be removed fails the deploy" 1 "$rc"
+check_has "DL: and is named" "ERROR: could not remove .claude/hooks/old.sh" "$TMP/dl13.out"
+check_eq  "DL: the other dropped files still go" no "$(there dl13 .claude/rules/old.md)"
+
+# Without the history there is nothing to judge by, so nothing is written.
+drop_fixture dl12; rm -rf "$TMP/dl12/repo/.git"; echo new > "$TMP/dl12/repo/.claude/new.md"
+rc=$(GIT_CEILING_DIRECTORIES="$TMP" drop_run dl12)
+check_rc  "DL: --delete without a git repo exits 4" 4 "$rc"
+check_has "DL: and says why" "ERROR: --delete needs the git history of $TMP/dl12/repo" "$TMP/dl12.out"
+check_eq  "DL: and deploys nothing" "no yes" "$(there dl12 .claude/new.md) $(there dl12 .claude/rules/old.md)"
+# An archive unpacked inside another repo: git answers, but knows none of these files.
+g "$TMP/dl12" init -q; g "$TMP/dl12" commit -q --allow-empty -m other
+rc=0; HOME="$TMP/dl12/home" bash "$TMP/dl12/repo/scripts/deploy.sh" --delete > "$TMP/dl12.out" 2>&1 || rc=$?
+check_rc  "DL: --delete with only another repo's history exits 4" 4 "$rc"
+check_eq  "DL: and that comes before the backup" no "$(there dl12 .config)"
 
 # ── Case BT: tar's exit status decides whether the deploy goes on ──
 # GNU tar exits 1 when a file changes while it reads it, and still writes the

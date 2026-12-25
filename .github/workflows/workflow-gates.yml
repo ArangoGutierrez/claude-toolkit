@@ -34,6 +34,9 @@ jobs:
       - name: Phase-coverage eval harness
         run: bash .claude/evals/workflow-phase-coverage_test.sh
 
+      - name: Bare-mktemp eval harness
+        run: bash .claude/evals/sandbox-safe-mktemp_test.sh
+
       # Heads-up for whoever reads a green run: panel-dissent-health is a
       # PERMANENT SKIP here. It grades a decisions log under $HOME that no
       # runner has. See the panel-tests job below.

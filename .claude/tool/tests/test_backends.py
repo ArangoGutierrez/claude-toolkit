@@ -1,10 +1,45 @@
 import socket
 import threading
+from urllib.parse import urlsplit
 
 import pytest
 import requests
 
 import tool.backends as backends
+
+_LOOPBACK_HOSTS = {"127.0.0.1", "localhost", "::1"}
+
+
+class OutboundRequestAttempted(BaseException):
+    """BaseException so an `except Exception` in library or test code cannot hide it."""
+
+
+@pytest.fixture(autouse=True)
+def forbid_outbound_requests(monkeypatch):
+    """Fail any test here that sends a request past loopback, such as a hub call
+    to integrate.api.nvidia.com. Checked per request URL, so proxies do not hide it."""
+    real_send = requests.adapters.HTTPAdapter.send
+
+    def guarded_send(self, request, *args, **kwargs):
+        if urlsplit(request.url).hostname not in _LOOPBACK_HOSTS:
+            raise OutboundRequestAttempted(
+                f"test attempted a real network request: {request.method} {request.url}")
+        return real_send(self, request, *args, **kwargs)
+
+    monkeypatch.setattr(requests.adapters.HTTPAdapter, "send", guarded_send)
+
+
+def test_outbound_guard_stops_hub_request_before_the_wire(monkeypatch):
+    import urllib3  # noqa: PLC0415
+
+    def wire(*_args, **_kwargs):
+        raise AssertionError("request reached urllib3: the guard did not stop it")
+
+    monkeypatch.setattr(urllib3.connectionpool.HTTPConnectionPool, "urlopen", wire)
+    with pytest.raises(OutboundRequestAttempted) as exc:
+        requests.get("https://integrate.api.nvidia.com/v1/models")
+    assert str(exc.value) == (
+        "test attempted a real network request: GET https://integrate.api.nvidia.com/v1/models")
 
 
 class _FakeChat:
@@ -99,6 +134,26 @@ def test_nim_falls_back_to_nvidia_api_key(fake_providers, monkeypatch):
 
 
 @pytest.fixture
+def offline_nim(monkeypatch):
+    """Build the real ChatNVIDIA without the network: pin the env to the hosted
+    endpoint and the dummy key, and pre-seed the /v1/models listing as empty.
+    Model "m" is not in the static model table, so the hosted client would
+    otherwise fetch that listing while it is constructed."""
+    from langchain_nvidia_ai_endpoints import _common  # noqa: PLC0415
+
+    def seeded_listing(client):
+        if client._available_models is None:
+            client._available_models = []
+        return client._available_models
+
+    monkeypatch.setattr(_common._NVIDIABaseClient, "available_models",
+                        property(seeded_listing))
+    monkeypatch.delenv("PANEL_DA_API_KEY", raising=False)
+    monkeypatch.delenv("CLAUDE_PANEL_DA_ENDPOINT", raising=False)
+    monkeypatch.setenv("NVIDIA_API_KEY", "nvapi-test-dummy")
+
+
+@pytest.fixture
 def stalled_server():
     """TCP server that accepts connections and never responds — the observed
     failure mode: connection established, response never arrives."""
@@ -123,9 +178,8 @@ def stalled_server():
     srv.close()
 
 
-def test_nat_nim_session_post_times_out_on_stalled_server(monkeypatch, stalled_server):
-    monkeypatch.setenv("NVIDIA_API_KEY", "nvapi-test-dummy")
-    monkeypatch.delenv("CLAUDE_PANEL_DA_ENDPOINT", raising=False)
+def test_nat_nim_session_post_times_out_on_stalled_server(monkeypatch, offline_nim,
+                                                         stalled_server):
     monkeypatch.setenv("CLAUDE_NAT_HTTP_TIMEOUT", "1")
     llm = backends.build_chat_model(backend="nat-nim", model="m",
                                     temperature=0.0, max_tokens=8)
@@ -149,8 +203,7 @@ def test_nat_nim_session_post_times_out_on_stalled_server(monkeypatch, stalled_s
         f"POST did not time out: {outcome or 'still blocked after 10s'}"
 
 
-def test_nat_nim_session_applies_default_timeout_when_env_unset(monkeypatch):
-    monkeypatch.setenv("NVIDIA_API_KEY", "nvapi-test-dummy")
+def test_nat_nim_session_applies_default_timeout_when_env_unset(monkeypatch, offline_nim):
     monkeypatch.delenv("CLAUDE_NAT_HTTP_TIMEOUT", raising=False)
     llm = backends.build_chat_model(backend="nat-nim", model="m",
                                     temperature=0.0, max_tokens=8)

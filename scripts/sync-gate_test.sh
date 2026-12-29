@@ -9,7 +9,7 @@ DIFF="$SCRIPT_DIR/diff.sh"
 LIB="$SCRIPT_DIR/sync-lib.sh"
 
 fails=0
-tmproot="$(mktemp -d)" || { echo "FAIL: mktemp -d failed" >&2; exit 1; }
+tmproot="$(mktemp -d "${TMPDIR:-/tmp}/sync-gate-test.XXXXXX")" || { echo "FAIL: mktemp -d failed" >&2; exit 1; }
 [[ -n "$tmproot" ]] || { echo "FAIL: mktemp -d returned an empty path" >&2; exit 1; }
 trap 'rm -rf "$tmproot"' EXIT
 pass(){ echo "ok: $1"; }

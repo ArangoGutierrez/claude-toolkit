@@ -3,13 +3,16 @@
 set -uo pipefail
 SCRIPT="$(cd "$(dirname "$0")" && pwd)/graphify-sync-all.sh"
 fails=0
-tmproot="$(mktemp -d)"; trap 'rm -rf "$tmproot"' EXIT
+tmproot="$(mktemp -d "${TMPDIR:-/tmp}/graphify-sync-all-test.XXXXXX")" || { echo "FAIL: no temp folder"; exit 1; }
+trap 'rm -rf "$tmproot"' EXIT
 pass(){ echo "ok: $1"; }
 fail(){ echo "FAIL: $1"; fails=$((fails+1)); }
 
 fakebin="$tmproot/bin"; mkdir -p "$fakebin"
 printf '#!/usr/bin/env bash\nif [ "${1:-}" = update ]; then mkdir -p "${2:-.}/graphify-out"; echo "{\\"nodes\\":[]}" > "${2:-.}/graphify-out/graph.json"; fi\n' > "$fakebin/graphify"
 chmod +x "$fakebin/graphify"; export PATH="$fakebin:$PATH"
+# Fixture commits need no signature, and the sandbox hides the user's signing key.
+export GIT_CONFIG_COUNT=1 GIT_CONFIG_KEY_0=commit.gpgsign GIT_CONFIG_VALUE_0=false
 gci(){ GIT_AUTHOR_NAME=t GIT_AUTHOR_EMAIL=t@t GIT_COMMITTER_NAME=t GIT_COMMITTER_EMAIL=t@t git "$@"; }
 
 ROOT="$tmproot/src"; mkdir -p "$ROOT/a/x" "$ROOT/b/y" "$ROOT/c/z"

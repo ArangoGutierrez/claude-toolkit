@@ -3,7 +3,7 @@
 set -euo pipefail
 SCRIPT_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
 SUBJECT="$SCRIPT_DIR/check-workflow-syntax.sh"
-TMP="$(mktemp -d)"
+TMP="$(mktemp -d "${TMPDIR:-/tmp}/check-workflow-syntax-test.XXXXXX")" || { echo "FAIL: no temp folder"; exit 1; }
 trap 'rm -rf "$TMP"' EXIT
 pass=0; fail=0
 check() { # <desc> <expected_rc> <actual_rc>

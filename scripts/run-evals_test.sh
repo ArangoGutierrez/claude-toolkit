@@ -13,7 +13,7 @@ set -o pipefail
 
 SCRIPT_DIR="$(cd "$(dirname "$0")" && pwd)"
 RUNNER_SRC="$SCRIPT_DIR/run-evals.sh"
-TMP="$(mktemp -d)"
+TMP="$(mktemp -d "${TMPDIR:-/tmp}/run-evals-test.XXXXXX")" || { echo "FAIL: no temp folder"; exit 1; }
 trap 'rm -rf "$TMP"' EXIT
 
 PASS=0

@@ -7,7 +7,7 @@ SOURCE="$(cd "$(dirname "$0")/.." && pwd)/.claude"   # real toolkit .claude (rea
 fails=0
 # Anchor at $TMPDIR: macOS mktemp with no template resolves through
 # _CS_DARWIN_USER_TEMP_DIR instead, which an agent sandbox denies.
-tmp="$(mktemp -d "${TMPDIR:-/tmp}/graphify-install-test.XXXXXX")"
+tmp="$(mktemp -d "${TMPDIR:-/tmp}/graphify-install-test.XXXXXX")" || { echo "FAIL: no temp folder"; exit 1; }
 trap 'rm -rf "$tmp"' EXIT
 pass(){ echo "ok: $1"; }; fail(){ echo "FAIL: $1"; fails=$((fails+1)); }
 

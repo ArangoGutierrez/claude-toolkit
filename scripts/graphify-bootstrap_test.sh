@@ -5,7 +5,8 @@
 set -uo pipefail
 SCRIPT="$(cd "$(dirname "$0")" && pwd)/graphify-bootstrap.sh"
 fails=0
-tmproot="$(mktemp -d)"; trap 'rm -rf "$tmproot"' EXIT
+tmproot="$(mktemp -d "${TMPDIR:-/tmp}/graphify-bootstrap-test.XXXXXX")" || { echo "FAIL: no temp folder"; exit 1; }
+trap 'rm -rf "$tmproot"' EXIT
 
 # graphify-bootstrap.sh ends by installing refresh hooks into the GLOBAL git
 # hooks folder, so without a folder of its own this test edits the real hooks of

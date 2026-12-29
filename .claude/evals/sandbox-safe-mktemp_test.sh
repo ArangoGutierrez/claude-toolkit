@@ -235,6 +235,26 @@ run_case "unterminated heredoc body is reported" 1 \
   "$(site 2 "$BARE_D")
 $(fail_line 1)"
 
+# The repo's own scripts/ folder, next to .claude. Its tests run in the sandbox as
+# well, and one without a temp folder worked on the caller's checkout instead:
+# 2026-07-19, 2026-12-13 and 2026-12-29, when it renamed main there.
+repo_fixture() { # $1 = "git" makes it a checkout
+  fixture '#!/usr/bin/env bash' "tmproot=\"\$($MK -d)\""
+  mkdir -p "$D/.claude/scripts" && printf 'true\n' >"$D/.claude/scripts/clean.sh" \
+    || { echo "$NAME: FAIL $EM cannot build the repo fixture"; exit 1; }
+  [ "$1" != git ] || : >"$D/.git"
+  D="$D/.claude"
+}
+repo_fixture git
+run_case "a bare call in the repo's own scripts folder is flagged" 1 \
+  "  ../scripts/f.sh:2:tmproot=\"\$($MK -d)\"
+$(fail_line 1)"
+repo_fixture no-git
+run_case "a scripts folder beside a deployed .claude is not ours to scan" 0 "$(pass_line "$D")"
+repo_fixture git
+printf 'x="$(%s -d "${TMPDIR:-/tmp}/x.XXXXXX")" || exit 1\n' "$MK" >"$D/../scripts/f.sh"
+run_case "a clean repo names the second folder it scanned" 0 "$(pass_line "$D") and ../scripts"
+
 # Fail closed: a file awk cannot read is a named FAIL, never a silent PASS. Only
 # stdout is compared, because each awk words its own open error.
 fixture "$BARE_D"
@@ -249,7 +269,7 @@ $(fail_line 1)" stdout
 fi
 
 # ----------------------------------------------------------------- verdict ---
-want_cases=17
+want_cases=20
 if [ "$cases" -ne "$want_cases" ]; then
   echo "$NAME: FAIL $EM expected $want_cases cases, ran $cases"
   exit 1

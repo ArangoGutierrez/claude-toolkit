@@ -5,7 +5,8 @@
 set -euo pipefail
 SCRIPT_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
 SUBJECT="$SCRIPT_DIR/deploy.sh"
-TMP="$(mktemp -d)"
+TMP="$(mktemp -d "${TMPDIR:-/tmp}/deploy-test.XXXXXX")" || { echo "FAIL: no temp folder"; exit 1; }
+TMP="$(cd "$TMP" && pwd)"  # macOS ends $TMPDIR in a slash, and messages are compared by path
 trap 'rm -rf "$TMP"' EXIT
 pass=0; fail=0
 check_rc() { # <desc> <expected_rc> <actual_rc>

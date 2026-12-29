@@ -2,7 +2,8 @@
 set -uo pipefail
 SCRIPT="$(cd "$(dirname "$0")" && pwd)/graphify-doc-contract-install.sh"
 fails=0
-tmproot="$(mktemp -d)"; trap 'rm -rf "$tmproot"' EXIT
+tmproot="$(mktemp -d "${TMPDIR:-/tmp}/graphify-doc-contract-install-test.XXXXXX")" || { echo "FAIL: no temp folder"; exit 1; }
+trap 'rm -rf "$tmproot"' EXIT
 pass(){ echo "ok: $1"; }; fail(){ echo "FAIL: $1"; fails=$((fails+1)); }
 
 repo="$tmproot/r"; mkdir -p "$repo"; printf '# CLAUDE.md\n\nExisting content.\n' > "$repo/CLAUDE.md"

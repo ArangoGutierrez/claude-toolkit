@@ -25,7 +25,11 @@
 #   exit 0 PASS / 1 FAIL / 2 SKIP
 #   last stdout line: `EVAL sandbox-safe-mktemp: PASS|FAIL|SKIP — <detail>`
 #
-# Scope: shell scripts under .claude/{hooks,skills,evals,scripts}. The match is
+# Scope: shell scripts under .claude/{hooks,skills,evals,scripts} and, in a
+# checkout, the repo's own scripts/ next to .claude. That folder was left out at
+# first, and its tests did worse than fail: with an empty temp folder one built
+# its fixture in the caller's checkout, and renamed main there (2026-07-19,
+# 2026-12-13, 2026-12-29). The match is
 # the ARGUMENTLESS invocation only: `$(mktemp)`, `$(mktemp -d)`, backtick forms,
 # and a bare trailing `mktemp`. A call carrying a template or -p is correct and
 # is not flagged, which is why the safe form is the documented remedy rather
@@ -56,6 +60,13 @@ scan_dirs=()
 for d in hooks skills evals scripts; do
   [ -d "$SUBJECT/$d" ] && scan_dirs+=("$SUBJECT/$d")
 done
+# Beside a deployed ~/.claude lies the user's home, which is not ours to scan.
+ROOT="${SUBJECT%/.claude}"
+also=""
+if [ "$ROOT" != "$SUBJECT" ] && [ -e "$ROOT/.git" ] && [ -d "$ROOT/scripts" ]; then
+  scan_dirs+=("$ROOT/scripts")
+  also=" and ../scripts"
+fi
 if [ "${#scan_dirs[@]}" -eq 0 ]; then
   echo "EVAL $NAME: SKIP — no scannable directory under $SUBJECT"
   exit 2
@@ -150,6 +161,8 @@ hits="$(
   find "${scan_dirs[@]}" -type f \( -name '*.sh' -o -name '*.bash' \) -print0 2>/dev/null \
   | while IFS= read -r -d '' f; do
       rel="${f#"$SUBJECT"/}"
+      # The "(" is for bash 3.2, which ends the $( ) at an unpaired ")".
+      case "$rel" in ("$ROOT"/*) rel="../${rel#"$ROOT"/}" ;; esac
       MKTEMP_BARE_RE="$BARE_RE" MKTEMP_REL="$rel" awk "$SCAN_AWK" "$f" \
         || printf '%s:0:awk failed on this file, so it was not scanned\n' "$rel"
     done
@@ -162,5 +175,5 @@ if [ -n "$hits" ]; then
   exit 1
 fi
 
-echo "EVAL $NAME: PASS — no bare mktemp call site under $SUBJECT/{hooks,skills,evals,scripts}"
+echo "EVAL $NAME: PASS — no bare mktemp call site under $SUBJECT/{hooks,skills,evals,scripts}$also"
 exit 0

@@ -19,7 +19,7 @@ HARNESS="$SCRIPT_DIR/workflow-harness.js"
 SUBJECT="$REPO_DIR/.claude/workflows/review-verify.js"
 FANOUT="$REPO_DIR/.claude/workflows/pr-review-fanout.js"
 
-TMP="$(mktemp -d)"
+TMP="$(mktemp -d "${TMPDIR:-/tmp}/workflow-behavior-test.XXXXXX")" || { echo "FAIL: no temp folder"; exit 1; }
 trap 'rm -rf "$TMP"' EXIT
 pass=0; fail=0
 

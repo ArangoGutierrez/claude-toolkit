@@ -6,7 +6,7 @@ fails=0
 # A failed mktemp left tmproot empty, so the fixture builder ran git init,
 # add, commit and checkout -b in the caller's checkout (2026-07-19 and
 # 2026-12-13). Stop instead.
-tmproot="$(mktemp -d)" || { echo "FAIL: mktemp -d failed"; exit 1; }
+tmproot="$(mktemp -d "${TMPDIR:-/tmp}/graphify-sync-repo-test.XXXXXX")" || { echo "FAIL: mktemp -d failed"; exit 1; }
 trap 'rm -rf "$tmproot"' EXIT
 pass(){ echo "ok: $1"; }
 fail(){ echo "FAIL: $1"; fails=$((fails+1)); }
@@ -22,6 +22,8 @@ export PATH="$fakebin:$PATH"
 # allowlist would reject fixture commits (e.g. b.txt) and break the test for an
 # environmental reason. Each repo gets a local, empty hooks dir.
 NOHOOKS="$tmproot/nohooks"; mkdir -p "$NOHOOKS"
+# Fixture commits need no signature, and the sandbox hides the user's signing key.
+export GIT_CONFIG_COUNT=1 GIT_CONFIG_KEY_0=commit.gpgsign GIT_CONFIG_VALUE_0=false
 gci(){ GIT_AUTHOR_NAME=t GIT_AUTHOR_EMAIL=t@t GIT_COMMITTER_NAME=t GIT_COMMITTER_EMAIL=t@t git "$@"; }
 
 # Build: bare "upstream", a clone with master + agents-workbench.
